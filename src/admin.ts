@@ -2,6 +2,18 @@ import type { ClaudeEnv as Env } from './claude';
 import type { User } from './auth';
 import { createKey } from './api';
 import { page, h } from './ui';
+import EXAMPLES from '../examples/public-examples.json';
+
+// Two public examples: HRW's June 2025 release on M23 killings in Goma (coded, checked, analysed)
+// and the African Commission's Communication 227/99 (coded as a precedent).
+export async function loadExamples(env: Env, who: string) {
+  const n = await env.DB.prepare('SELECT count(*) AS n FROM events').first<any>();
+  if (n && n.n > 0) return false;
+  const stmts = (EXAMPLES as string[]).map(sql => env.DB.prepare(sql));
+  for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
+  await env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id) VALUES (?,?,?,?,?)').bind(who, 'web', 'load_examples', 'examples', 'public').run();
+  return true;
+}
 
 const SCOPES: Record<string, string> = {
   submit: 'Hand in sources only (field tools, forms)',
@@ -27,6 +39,10 @@ ${newKey ? `<div class="card" role="status" style="background:var(--accent-bg)">
 <tr><td>Code new sources automatically</td><td>${env.AUTO_CODE === 'false' ? 'off' : 'on'}</td></tr>
 </tbody></table>
 
+<h2>Example cases</h2>
+<p class="hint">Two public examples you can explore and delete later: Human Rights Watch's June 2025 release on M23 killings in Goma, and the African Commission's decision in DR Congo v Burundi, Rwanda and Uganda. They load only into an empty workspace.</p>
+<form method="post" action="/admin/examples"><button class="btn ghost">Load the example cases</button></form>
+
 <h2>API keys</h2>
 <p class="hint">For other software (KoboToolbox, forms, partner systems). Each key has one scope. Revoke a key as soon as it is no longer needed.</p>
 <form method="post" action="/admin/keys" class="card">
@@ -45,6 +61,10 @@ export async function adminPost(req: Request, env: Env, u: User, p: string, org:
     const key = await createKey(env, label, scope);
     await env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind(u.email, 'web', 'create_key', 'api_key', label, scope).run();
     return adminPage(env, u, org, { key, label });
+  }
+  if (p === '/admin/examples') {
+    await loadExamples(env, u.email);
+    return Response.redirect(new URL('/', req.url).toString(), 303);
   }
   const m = p.match(/^\/admin\/keys\/([0-9a-f]{64})\/revoke$/);
   if (m) {

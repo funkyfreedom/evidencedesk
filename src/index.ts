@@ -5,7 +5,7 @@ import { handleMcp } from './mcp';
 import { handleApi } from './api';
 import { ensureMigrated, SCHEMA_VERSION } from './migrate';
 import { currentUser, type User } from './auth';
-import { adminPage, adminPost } from './admin';
+import { adminPage, adminPost, loadExamples } from './admin';
 import { page, h, badge, actLabel, who, quote, checksList, networkSvg, autoNarrative, savedNarrative, faviconSvg, legalSection, findingsTable } from './ui';
 
 const VERSION = '0.2.0';
@@ -59,6 +59,7 @@ export default {
       if (env.DEMO_MODE === 'true') return secure(Response.json({ error: 'The demo has no API' }, { status: 404 }));
       return secure(await handleApi(req, env, p));
     }
+    if (env.DEMO_MODE === 'true') await loadExamples(env, 'demo-setup');
     const u = await currentUser(req, env);
     if (!u) return secure(refuse('Sign-in required', 'This workspace is private. Open it through your organisation\'s sign-in link.', 403));
     if (u.demo && req.method !== 'GET') return secure(refuse('This is a read-only demo', 'Install your own copy to hand in sources and run Claude. <a href="/">Back to the demo</a>.', 403));
@@ -74,7 +75,7 @@ export default {
         if (!u.admin) return refuse('Admins only', 'Ask an administrator of this workspace.', 403);
         return req.method === 'POST' ? adminPost(req, env, u, p, org) : adminPage(env, u, org);
       }
-      if (p === '/') return home(env, org, url.searchParams.get('msg'));
+      if (p === '/') return home(env, org, url.searchParams.get('msg'), u.admin);
       if (p === '/upload') return req.method === 'POST' ? uploadPost(req, env, user) : uploadForm(org);
       if (p === '/events') return eventsList(env, org);
       let m;
@@ -108,7 +109,7 @@ const MSG: Record<string, string> = {
 };
 const notice = (m?: string | null) => m && MSG[m] ? `<div class="card" role="status" style="background:var(--accent-bg)">${MSG[m]}</div>` : '';
 
-async function home(env: Env, org: string, msg?: string | null) {
+async function home(env: Env, org: string, msg?: string | null, admin = false) {
   const s = await D.stats(env);
   const queue = (await env.DB.prepare("SELECT id,title,url,file_key,created_by,created_at,queue_status,notes FROM sources WHERE queue_status IN ('waiting','coding','failed') ORDER BY created_at").all()).results as any[];
   const drafts = await D.listBatches(env, 'draft') as any[];
@@ -123,7 +124,8 @@ ${notice(msg)}<h1>${h(org)}</h1><p class="sub">Hand in testimonies and reports, 
 ${drafts.length ? drafts.map(b => `<div class="card"><div class="row"><strong><a href="/batches/${b.id}">${h(b.source_title)}</a></strong>${badge('draft')}</div><p class="hint">Coded by ${h(b.created_by)} via ${h(b.via)} · ${h(b.created_at)}</p></div>`).join('') : '<p class="hint">Nothing to review.</p>'}
 <h2>Handed in, waiting to be coded (${queue.length})</h2>
 ${queue.length ? `<table><thead><tr><th>Source</th><th>Handed in</th><th>Status</th></tr></thead><tbody>${queue.map(q => `<tr><td>${h(q.title)}${q.url ? `<br><a href="${h(q.url)}" rel="noopener">${h(q.url)}</a>` : ''}${q.file_key ? `<br><a href="/files/${encodeURIComponent(q.file_key)}">Uploaded file</a>` : ''}</td><td>${h(q.created_by)}<br><span class="hint">${h(q.created_at)}</span></td><td>${q.queue_status === 'coding' ? '<span class="badge b-draft">Claude is coding…</span>' : `${q.queue_status === 'failed' ? '<span class="badge b-rejected">failed</span> ' : ''}<form method="post" action="/queue/${q.id}/code" style="display:inline"><button class="btn ghost">Code now</button></form>`}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">Queue is empty. <a href="/upload">Hand in a source</a>.</p>'}
-<h2>Recent cases</h2>${eventsTable(events)}`, '/', org);
+<h2>Recent cases</h2>${eventsTable(events)}
+${!events.length && admin ? `<form method="post" action="/admin/examples" class="card"><strong>Empty workspace.</strong> Load two public example cases to see how it works (Human Rights Watch on Goma, and an African Commission decision). <p><button class="btn">Load the examples</button></p></form>` : ''}`, '/', org);
 }
 
 function eventsTable(events: any[]) {
