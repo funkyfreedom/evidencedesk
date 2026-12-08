@@ -1,0 +1,41 @@
+// Self-applying database migrations.
+// Every SQL file in /migrations is bundled with the code. On the first request after
+// a deploy, any migration not yet recorded in _schema is applied in one atomic batch.
+// This is what lets an installation update itself without anyone running commands.
+import m0001 from '../migrations/0001_init.sql';
+import m0002 from '../migrations/0002_queue_narratives.sql';
+import m0003 from '../migrations/0003_api_keys.sql';
+import m0004 from '../migrations/0004_legal.sql';
+
+const MIGRATIONS: [string, string][] = [
+  ['0001_init', m0001],
+  ['0002_queue_narratives', m0002],
+  ['0003_api_keys', m0003],
+  ['0004_legal', m0004],
+];
+
+let done = false;
+
+const statements = (sql: string) =>
+  sql.split('\n').filter(l => !l.trim().startsWith('--')).join('\n')
+    .split(/;\s*(?:\n|$)/).map(s => s.trim()).filter(Boolean);
+
+export async function ensureMigrated(db: D1Database) {
+  if (done) return;
+  await db.prepare('CREATE TABLE IF NOT EXISTS _schema (version TEXT PRIMARY KEY, applied_at TEXT DEFAULT (datetime(\'now\')))').run();
+  const { results } = await db.prepare('SELECT version FROM _schema').all<{ version: string }>();
+  const applied = new Set(results.map(r => r.version));
+  for (const [version, sql] of MIGRATIONS) {
+    if (applied.has(version)) continue;
+    try {
+      // The version row is written in the same batch: if two requests race, one batch fails and changes nothing.
+      await db.batch([...statements(sql).map(s => db.prepare(s)), db.prepare('INSERT INTO _schema (version) VALUES (?)').bind(version)]);
+    } catch (e) {
+      const again = await db.prepare('SELECT 1 FROM _schema WHERE version=?').bind(version).first();
+      if (!again) throw e;
+    }
+  }
+  done = true;
+}
+
+export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1][0];

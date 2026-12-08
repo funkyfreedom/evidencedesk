@@ -1,0 +1,41 @@
+# Evidence Desk
+
+Human rights documentation for small teams. Hand in a testimony, a report or a decision, and Claude codes it into events, acts, victims and perpetrators, with every fact tied to the sentence it came from. Then check what is missing for court, and see the whole case as a narrative, a timeline and a map of who did what to whom.
+
+Website: [evidencedesk.org](https://evidencedesk.org)
+
+## What it does
+
+1. **Hand in.** Upload a PDF, paste a link or text, or send it from other software through the API. Claude reads it and codes it in one go: events, acts, people and groups, dates, places, and the exact passages as evidence. Everything lands as a draft for a person to review.
+2. **Check.** Automatic checks flag what is missing (no named perpetrator, a single source, no medical evidence, vague dates). Claude adds a legal reading: the qualification of each act with its elements, who may be responsible, the forums where the case could go and their admissibility tests, precedents from your own database, the questions to go back with, and guidance for the next testimonies.
+3. **See.** Each case has a footnoted narrative, a timeline and a who-did-what-to-whom map. It all prints to PDF.
+
+It also stores decisions of courts and treaty bodies (for example African Commission communications) as precedents, with their findings article by article.
+
+## How it is built
+
+- Runs entirely on your own Cloudflare account: Workers, a D1 database, R2 file storage and a Queue. No server to look after.
+- Claude does the reading and the legal analysis through the Claude API. Your key is stored as a Cloudflare secret.
+- The data model is act-centred, inspired by the HURIDOCS events methodology ("who did what to whom"), simplified: events group acts; people and groups take part in acts with a role (victim, perpetrator, commander, witness); evidence links each claim to a source passage.
+
+## Install
+
+The short version: click the button, sign in to GitHub and Cloudflare, add your Claude key, switch on the sign-in lock. About 20 minutes.
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/funkyfreedom/evidencedesk)
+
+Then follow [INSTALL.md](INSTALL.md). It is written for people who are not developers, and for their Claude, if they ask it to do the install for them.
+
+## Security in short
+
+- Nobody reaches the workspace without signing in through Cloudflare Access, and the app checks the signed token Access issues on every request.
+- The workers.dev address is switched off, so there is no back door around the sign-in.
+- Your records and files stay in your own Cloudflare account. Testimonies are sent to the Claude API only when they are coded or analysed. Read [INSTALL.md](INSTALL.md#data-and-ai) before handing in confidential testimonies.
+
+## Licence
+
+To be decided before the first public release.
+
+## Status
+
+Early version (0.2). The coding, legal analysis and narratives are drafts for a person to check, and the legal analysis is never legal advice.

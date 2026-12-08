@@ -1,0 +1,29 @@
+// Evidence Desk. No account-specific IDs here: Cloudflare creates the database,
+// file storage and job queue on first deploy, and keeps them linked afterwards.
+// Your own settings (organisation name, admins, Access) live in the Cloudflare
+// dashboard, so updates to this file never overwrite them.
+{
+  "name": "evidencedesk",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+
+  // Security: the app is only reachable on your own domain, behind Cloudflare Access.
+  "workers_dev": false,
+  "preview_urls": false,
+
+  // Keep variables set in the dashboard when a new version is deployed.
+  "keep_vars": true,
+
+  "d1_databases": [{ "binding": "DB" }],
+  "r2_buckets": [{ "binding": "FILES" }],
+  "queues": {
+    "producers": [{ "binding": "JOBS", "queue": "evidencedesk-jobs" }],
+    "consumers": [{ "queue": "evidencedesk-jobs", "max_batch_size": 1, "max_retries": 2 }]
+  },
+
+  // Database migrations ship with the code and apply themselves on first request.
+  "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
+
+  "observability": { "enabled": true }
+}

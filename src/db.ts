@@ -1,0 +1,447 @@
+export interface Env {
+  DB: D1Database;
+  FILES: R2Bucket;
+  ORG_NAME?: string;
+  DEV_USER?: string;
+  DEV_MODE?: string;
+  DEMO_MODE?: string;
+  MCP_ENABLED?: string;
+  AUTO_CODE?: string;
+  ADMIN_EMAILS?: string;
+  ACCESS_TEAM_DOMAIN?: string;
+  ACCESS_AUD?: string;
+}
+
+export const newId = (prefix: string) => `${prefix}_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
+
+const norm = (s: string) =>
+  (s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+
+// ---------- vocabulary ----------
+export async function getVocab(env: Env) {
+  const { results } = await env.DB.prepare('SELECT kind, code, label, parent FROM vocab ORDER BY kind, code').all();
+  return results;
+}
+
+// ---------- search ----------
+export async function search(env: Env, q: string, limit = 30) {
+  const terms = norm(q).split(' ').filter(Boolean).map(t => `"${t}"*`).join(' ');
+  if (!terms) return [];
+  const { results } = await env.DB.prepare(
+    `SELECT entity, id, title, snippet(search_index, 3, '<mark>', '</mark>', '…', 16) AS snip
+     FROM search_index WHERE search_index MATCH ? ORDER BY rank LIMIT ?`
+  ).bind(terms, limit).all();
+  return results;
+}
+
+// ---------- actor matching (duplicate check) ----------
+function similarity(a: string, b: string) {
+  const A = new Set(norm(a).split(' ')), B = new Set(norm(b).split(' '));
+  if (!A.size || !B.size) return 0;
+  let inter = 0;
+  A.forEach(t => { if (B.has(t) || [...B].some(u => u.length > 1 && t.length > 1 && (u[0] === t[0]) && (u.length === 1 || t.length === 1 || u.startsWith(t) || t.startsWith(u)))) inter++; });
+  return inter / Math.max(A.size, B.size);
+}
+
+export async function findActor(env: Env, name: string) {
+  const { results } = await env.DB.prepare('SELECT id, kind, name, description, status FROM actors').all<any>();
+  return results
+    .map(r => ({ ...r, score: Math.round(similarity(name, r.name) * 100) / 100 }))
+    .filter(r => r.score >= 0.5)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 8);
+}
+
+// ---------- ingest ----------
+export interface IngestInput {
+  source: { title: string; kind?: string; author_org?: string; published?: string; url?: string; text?: string; notes?: string; existing_id?: string };
+  summary?: string;
+  flags?: string[];
+  places?: { ref: string; name: string; parent_ref?: string; kind?: string; existing_id?: string }[];
+  actors?: { ref: string; existing_id?: string; kind?: string; name: string; pseudonym?: string; description?: string; count_min?: number; count_max?: number; identified_count?: number; sensitive?: boolean }[];
+  events?: { ref: string; title: string; summary?: string; date_start?: string; date_end?: string; date_precision?: string; date_text?: string; place_ref?: string; evidence?: Ev[] }[];
+  acts?: {
+    ref?: string; event_ref: string; act_type: string; description?: string; date_start?: string; date_end?: string; date_precision?: string; date_text?: string;
+    place_ref?: string; victim_count_min?: number; victim_count_max?: number; confidence?: string;
+    participants?: { actor_ref: string; role: string; role_detail?: string; confidence?: string }[];
+    evidence?: Ev[];
+  }[];
+  responses?: { event_ref: string; actor_ref?: string; action: string; date_text?: string; result?: string }[];
+  decision?: DecisionInput;
+}
+interface Ev { quote: string; locator?: string; evidence_kind?: string }
+
+export async function ingestBatch(env: Env, input: IngestInput, who: string, via: string) {
+  const db = env.DB;
+  const stmts: D1PreparedStatement[] = [];
+  const warnings: string[] = [];
+  const batchId = newId('bat');
+  const vocab = await getVocab(env) as any[];
+  const actTypes = new Set(vocab.filter(v => v.kind === 'act_type').map(v => v.code));
+  const roles = new Set(vocab.filter(v => v.kind === 'role').map(v => v.code));
+
+  // source
+  let sourceId = input.source.existing_id;
+  let sourceText = input.source.text || '';
+  if (sourceId) {
+    const s = await db.prepare('SELECT text FROM sources WHERE id = ?').bind(sourceId).first<any>();
+    if (!s) throw new Error(`Source ${sourceId} not found`);
+    sourceText = sourceText || s.text || '';
+  } else {
+    sourceId = newId('src');
+    const s = input.source;
+    stmts.push(db.prepare('INSERT INTO sources (id,title,kind,author_org,published,url,text,notes,created_by) VALUES (?,?,?,?,?,?,?,?,?)')
+      .bind(sourceId, s.title, s.kind || 'report', s.author_org ?? null, s.published ?? null, s.url ?? null, s.text ?? null, s.notes ?? null, who));
+    stmts.push(db.prepare('INSERT INTO search_index (entity,id,title,body) VALUES (?,?,?,?)').bind('source', sourceId, s.title, [s.author_org, s.notes, (s.text || '').slice(0, 20000)].filter(Boolean).join(' ')));
+  }
+
+  const normText = norm(sourceText);
+  const checkQuote = (q: string, where: string) => {
+    if (!sourceText) return;
+    if (!normText.includes(norm(q))) warnings.push(`Quote not found verbatim in the source (${where}): "${q.slice(0, 80)}…"`);
+  };
+
+  const all = [...(input.flags || [])];
+  stmts.push(db.prepare('INSERT INTO batches (id,source_id,summary,created_by,via,flags) VALUES (?,?,?,?,?,?)')
+    .bind(batchId, sourceId, input.summary ?? null, who, via, '[]'));
+
+  // places
+  const placeMap: Record<string, string> = {};
+  for (const p of input.places || []) {
+    if (p.existing_id) { placeMap[p.ref] = p.existing_id; continue; }
+    const existing = await db.prepare('SELECT id FROM places WHERE lower(name) = lower(?)').bind(p.name).first<any>();
+    if (existing) { placeMap[p.ref] = existing.id; continue; }
+    placeMap[p.ref] = newId('plc');
+  }
+  for (const p of input.places || []) {
+    const id = placeMap[p.ref];
+    if (p.existing_id) continue;
+    const existing = await db.prepare('SELECT id FROM places WHERE id = ?').bind(id).first();
+    if (existing) continue;
+    stmts.push(db.prepare('INSERT INTO places (id,name,parent_id,kind,batch_id) VALUES (?,?,?,?,?)')
+      .bind(id, p.name, p.parent_ref ? placeMap[p.parent_ref] ?? null : null, p.kind ?? null, batchId));
+  }
+  const place = (ref?: string) => (ref ? placeMap[ref] ?? (warnings.push(`Unknown place ref ${ref}`), null) : null);
+
+  // actors
+  const actorMap: Record<string, string> = {};
+  for (const a of input.actors || []) {
+    if (a.existing_id) {
+      const ok = await db.prepare('SELECT id FROM actors WHERE id = ?').bind(a.existing_id).first();
+      if (!ok) throw new Error(`Actor ${a.existing_id} not found`);
+      actorMap[a.ref] = a.existing_id; continue;
+    }
+    const id = newId('act');
+    actorMap[a.ref] = id;
+    const dupes = await findActor(env, a.name);
+    if (dupes.length && dupes[0].score >= 0.8) warnings.push(`"${a.name}" looks like existing actor "${dupes[0].name}" (${dupes[0].id}). Check for a duplicate.`);
+    stmts.push(db.prepare('INSERT INTO actors (id,kind,name,pseudonym,description,count_min,count_max,identified_count,sensitive,batch_id) VALUES (?,?,?,?,?,?,?,?,?,?)')
+      .bind(id, a.kind || 'person', a.name, a.pseudonym ?? null, a.description ?? null, a.count_min ?? null, a.count_max ?? null, a.identified_count ?? null, a.sensitive ? 1 : 0, batchId));
+    stmts.push(db.prepare('INSERT INTO search_index (entity,id,title,body) VALUES (?,?,?,?)').bind('actor', id, a.name, a.description || ''));
+  }
+  const actor = (ref: string) => actorMap[ref] ?? (warnings.push(`Unknown actor ref ${ref}`), null);
+
+  const addEvidence = (evs: Ev[] | undefined, type: string, target: string, where: string) => {
+    for (const e of evs || []) {
+      checkQuote(e.quote, where);
+      stmts.push(db.prepare('INSERT INTO evidence (id,source_id,target_type,target_id,quote,locator,evidence_kind,batch_id) VALUES (?,?,?,?,?,?,?,?)')
+        .bind(newId('evd'), sourceId, type, target, e.quote, e.locator ?? null, e.evidence_kind ?? null, batchId));
+    }
+  };
+
+  // events
+  const eventMap: Record<string, string> = {};
+  for (const e of input.events || []) {
+    const id = newId('evt');
+    eventMap[e.ref] = id;
+    stmts.push(db.prepare('INSERT INTO events (id,title,summary,date_start,date_end,date_precision,date_text,place_id,batch_id) VALUES (?,?,?,?,?,?,?,?,?)')
+      .bind(id, e.title, e.summary ?? null, e.date_start ?? null, e.date_end ?? null, e.date_precision || 'unknown', e.date_text ?? null, place(e.place_ref), batchId));
+    stmts.push(db.prepare('INSERT INTO search_index (entity,id,title,body) VALUES (?,?,?,?)').bind('event', id, e.title, [e.summary, e.date_text].filter(Boolean).join(' ')));
+    addEvidence(e.evidence, 'event', id, `event ${e.ref}`);
+  }
+
+  // acts
+  let actCount = 0, partCount = 0, evCount = 0;
+  for (const a of input.acts || []) {
+    const eventId = eventMap[a.event_ref];
+    if (!eventId) { warnings.push(`Act refers to unknown event ${a.event_ref}; skipped`); continue; }
+    let type = a.act_type;
+    if (!actTypes.has(type)) { warnings.push(`Act type "${type}" is not in the vocabulary; stored as "other"`); type = 'other'; }
+    const id = newId('a');
+    actCount++;
+    stmts.push(db.prepare('INSERT INTO acts (id,event_id,act_type,description,date_start,date_end,date_precision,date_text,place_id,victim_count_min,victim_count_max,confidence,batch_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .bind(id, eventId, type, a.description ?? null, a.date_start ?? null, a.date_end ?? null, a.date_precision || 'unknown', a.date_text ?? null, place(a.place_ref), a.victim_count_min ?? null, a.victim_count_max ?? null, a.confidence || 'alleged', batchId));
+    stmts.push(db.prepare('INSERT INTO search_index (entity,id,title,body) VALUES (?,?,?,?)').bind('act', id, type.replace(/_/g, ' '), [a.description, a.date_text].filter(Boolean).join(' ')));
+    for (const p of a.participants || []) {
+      const actorId = actor(p.actor_ref); if (!actorId) continue;
+      let role = p.role; if (!roles.has(role)) { warnings.push(`Role "${role}" unknown; stored as "source"`); role = 'source'; }
+      partCount++;
+      stmts.push(db.prepare('INSERT INTO participations (id,act_id,actor_id,role,role_detail,confidence,batch_id) VALUES (?,?,?,?,?,?,?)')
+        .bind(newId('p'), id, actorId, role, p.role_detail ?? null, p.confidence || a.confidence || 'alleged', batchId));
+    }
+    evCount += (a.evidence || []).length;
+    addEvidence(a.evidence, 'act', id, `act ${a.ref || a.act_type}`);
+  }
+
+  for (const r of input.responses || []) {
+    const eventId = eventMap[r.event_ref]; if (!eventId) continue;
+    stmts.push(db.prepare('INSERT INTO responses (id,event_id,actor_id,action,date_text,result,batch_id) VALUES (?,?,?,?,?,?,?)')
+      .bind(newId('rsp'), eventId, r.actor_ref ? actor(r.actor_ref) : null, r.action, r.date_text ?? null, r.result ?? null, batchId));
+  }
+
+  let decisionId: string | null = null;
+  if (input.decision) {
+    const d = decisionStatements(env, input.decision, sourceId!, batchId);
+    decisionId = d.id; stmts.push(...d.st);
+    for (const f of input.decision.findings || []) if (f.reasoning_quote) checkQuote(f.reasoning_quote, `finding ${f.provision}`);
+  }
+  all.push(...warnings);
+  stmts.push(db.prepare('UPDATE batches SET flags = ? WHERE id = ?').bind(JSON.stringify(all), batchId));
+  stmts.push(db.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)')
+    .bind(who, via, 'ingest', 'batch', batchId, `${Object.keys(eventMap).length} events, ${actCount} acts, ${Object.keys(actorMap).length} actors`));
+
+  if (input.source.existing_id) stmts.push(db.prepare("UPDATE sources SET queue_status='coded' WHERE id=? AND queue_status='waiting'").bind(sourceId));
+  await db.batch(stmts); // atomic: all or nothing
+  return {
+    batch_id: batchId, source_id: sourceId, status: 'draft',
+    counts: { events: Object.keys(eventMap).length, acts: actCount, actors: Object.keys(actorMap).length, participations: partCount, evidence: evCount },
+    event_ids: eventMap, decision_id: decisionId, warnings,
+  };
+}
+
+// ---------- batches ----------
+export async function listBatches(env: Env, status?: string) {
+  const q = status
+    ? env.DB.prepare('SELECT b.*, s.title AS source_title FROM batches b LEFT JOIN sources s ON s.id=b.source_id WHERE b.status=? ORDER BY b.created_at DESC').bind(status)
+    : env.DB.prepare('SELECT b.*, s.title AS source_title FROM batches b LEFT JOIN sources s ON s.id=b.source_id ORDER BY b.created_at DESC');
+  return (await q.all()).results;
+}
+
+export async function getBatch(env: Env, id: string) {
+  const batch = await env.DB.prepare('SELECT b.*, s.title AS source_title, s.url AS source_url, s.author_org FROM batches b LEFT JOIN sources s ON s.id=b.source_id WHERE b.id=?').bind(id).first<any>();
+  if (!batch) return null;
+  const { results: events } = await env.DB.prepare('SELECT id FROM events WHERE batch_id=? ORDER BY date_start, created_at').bind(id).all<any>();
+  const files: any[] = [];
+  for (const e of events) files.push(await getCaseFile(env, e.id));
+  const { results: actors } = await env.DB.prepare('SELECT * FROM actors WHERE batch_id=? ORDER BY kind, name').bind(id).all();
+  return { batch: { ...batch, flags: JSON.parse(batch.flags || '[]') }, events: files, actors };
+}
+
+export async function decideBatch(env: Env, id: string, decision: 'approve' | 'reject', who: string, via: string) {
+  const status = decision === 'approve' ? 'approved' : 'rejected';
+  const tables = ['events', 'acts', 'actors', 'places', 'decisions'];
+  await env.DB.batch([
+    env.DB.prepare('UPDATE batches SET status=?, reviewed_by=?, reviewed_at=datetime(\'now\') WHERE id=?').bind(status, who, id),
+    ...tables.map(t => env.DB.prepare(`UPDATE ${t} SET status=? WHERE batch_id=?`).bind(status, id)),
+    env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id) VALUES (?,?,?,?,?)').bind(who, via, decision, 'batch', id),
+  ]);
+  return { batch_id: id, status };
+}
+
+// ---------- case file + automatic gap checks ----------
+const GRAVE = new Set(['killing', 'summary_execution', 'killing_indiscriminate', 'torture', 'beating', 'sexual_violence', 'rape', 'mass_grave']);
+const DIRECT = new Set(['eyewitness', 'victim', 'video', 'photo', 'medical']);
+
+export async function getCaseFile(env: Env, eventId: string) {
+  const db = env.DB;
+  const event = await db.prepare('SELECT e.*, p.name AS place_name FROM events e LEFT JOIN places p ON p.id=e.place_id WHERE e.id=?').bind(eventId).first<any>();
+  if (!event) return null;
+  const { results: acts } = await db.prepare(
+    'SELECT a.*, p.name AS place_name, v.label AS act_label FROM acts a LEFT JOIN places p ON p.id=a.place_id LEFT JOIN vocab v ON v.kind=\'act_type\' AND v.code=a.act_type WHERE a.event_id=? ORDER BY a.date_start IS NULL, a.date_precision IN (\'approx\',\'unknown\',\'month\',\'year\'), a.date_start, a.created_at'
+  ).bind(eventId).all<any>();
+  for (const a of acts) {
+    a.participants = (await db.prepare('SELECT pa.role, pa.role_detail, pa.confidence, ac.id AS actor_id, ac.name, ac.kind, ac.count_min, ac.count_max, ac.identified_count FROM participations pa JOIN actors ac ON ac.id=pa.actor_id WHERE pa.act_id=?').bind(a.id).all()).results;
+    a.evidence = (await db.prepare('SELECT ev.quote, ev.locator, ev.evidence_kind, s.title AS source_title, s.id AS source_id FROM evidence ev JOIN sources s ON s.id=ev.source_id WHERE ev.target_type=\'act\' AND ev.target_id=?').bind(a.id).all()).results;
+  }
+  const { results: responses } = await db.prepare('SELECT r.*, ac.name AS actor_name FROM responses r LEFT JOIN actors ac ON ac.id=r.actor_id WHERE r.event_id=?').bind(eventId).all();
+  const review = await db.prepare('SELECT * FROM case_reviews WHERE event_id=? ORDER BY created_at DESC LIMIT 1').bind(eventId).first<any>();
+  return {
+    event, acts, responses,
+    checks: runChecks(event, acts),
+    latest_review: review ? { ...review, missing: JSON.parse(review.missing || '[]'), follow_up: JSON.parse(review.follow_up || '[]'), guidance: JSON.parse(review.guidance || '[]') } : null,
+  };
+}
+
+export function runChecks(event: any, acts: any[]) {
+  const out: { level: 'high' | 'medium' | 'low'; act_id?: string; act?: string; check: string }[] = [];
+  if (!event.place_id) out.push({ level: 'medium', check: 'Event has no place' });
+  if (event.date_precision !== 'day') out.push({ level: 'low', check: `Event date only known as "${event.date_text || event.date_precision}"` });
+  if (!acts.length) out.push({ level: 'high', check: 'Event has no acts recorded' });
+  for (const a of acts) {
+    const label = `${a.act_label || a.act_type}${a.place_name ? ', ' + a.place_name : ''}`;
+    const add = (level: 'high' | 'medium' | 'low', check: string) => out.push({ level, act_id: a.id, act: label, check });
+    const perps = a.participants.filter((p: any) => p.role === 'perpetrator' || p.role === 'commander');
+    const victims = a.participants.filter((p: any) => p.role === 'victim');
+    if (!perps.length) add('high', 'No perpetrator identified');
+    else if (!perps.some((p: any) => p.kind === 'person')) add('medium', 'Perpetrator known only as a group or force: no individual fighter or commander named');
+    if (!a.participants.some((p: any) => p.role === 'commander')) add('medium', 'No commander or person who gave orders identified');
+    if (!victims.length) add('high', 'No victim recorded');
+    for (const v of victims) {
+      if (v.kind !== 'person') {
+        const n = v.count_min ?? v.count_max;
+        add('medium', `Victims not individually identified: "${v.name}"${n ? ` (${v.identified_count ?? 0} of at least ${n} identified)` : ''}`);
+      }
+    }
+    if (!a.place_id) add('medium', 'No precise place');
+    if (a.date_precision !== 'day') add('low', `Date not exact: "${a.date_text || a.date_precision}"`);
+    if (!a.evidence.length) add('high', 'No evidence passage linked');
+    const sources = new Set(a.evidence.map((e: any) => e.source_id));
+    if (a.evidence.length && sources.size < 2) add('medium', 'Single source only: no corroboration from a second source');
+    if (a.evidence.length && !a.evidence.some((e: any) => DIRECT.has(e.evidence_kind))) add('medium', 'No direct evidence (eyewitness, victim, medical, photo or video)');
+    if (GRAVE.has(a.act_type) && !a.evidence.some((e: any) => e.evidence_kind === 'medical')) add('medium', 'No medical or forensic evidence for a grave act');
+    if (a.confidence === 'alleged') add('low', 'Only alleged: not confirmed by the source');
+  }
+  return out;
+}
+
+export async function saveCaseReview(env: Env, r: any, who: string, via: string) {
+  const id = newId('rev');
+  await env.DB.batch([
+    env.DB.prepare('INSERT INTO case_reviews (id,event_id,readiness,forum,summary,missing,follow_up,guidance,created_by,via) VALUES (?,?,?,?,?,?,?,?,?,?)')
+      .bind(id, r.event_id, r.readiness, r.forum ?? null, r.summary ?? null, JSON.stringify(r.missing || []), JSON.stringify(r.follow_up || []), JSON.stringify(r.guidance || []), who, via),
+    env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id) VALUES (?,?,?,?,?)').bind(who, via, 'case_review', 'event', r.event_id),
+  ]);
+  return { review_id: id };
+}
+
+// ---------- browse ----------
+export async function listEvents(env: Env) {
+  return (await env.DB.prepare(
+    `SELECT e.id, e.title, e.date_text, e.date_start, e.status, p.name AS place_name,
+       (SELECT count(*) FROM acts a WHERE a.event_id=e.id) AS acts,
+       (SELECT readiness FROM case_reviews r WHERE r.event_id=e.id ORDER BY created_at DESC LIMIT 1) AS readiness
+     FROM events e LEFT JOIN places p ON p.id=e.place_id ORDER BY e.date_start DESC, e.created_at DESC`
+  ).all()).results;
+}
+
+export async function listActors(env: Env) {
+  return (await env.DB.prepare(
+    `SELECT ac.id, ac.name, ac.kind, ac.status, ac.count_min,
+       (SELECT count(*) FROM participations p WHERE p.actor_id=ac.id AND p.role IN ('perpetrator','commander')) AS as_perp,
+       (SELECT count(*) FROM participations p WHERE p.actor_id=ac.id AND p.role='victim') AS as_victim
+     FROM actors ac ORDER BY ac.kind, ac.name`
+  ).all()).results;
+}
+
+export async function whoDidWhat(env: Env, actorId: string) {
+  const actor = await env.DB.prepare('SELECT * FROM actors WHERE id=?').bind(actorId).first();
+  if (!actor) return null;
+  const { results } = await env.DB.prepare(
+    `SELECT pa.role, pa.role_detail, a.id AS act_id, a.act_type, v.label AS act_label, a.description, a.date_text, a.confidence,
+       e.id AS event_id, e.title AS event_title, pl.name AS place_name,
+       (SELECT group_concat(ac2.name || ' (' || p2.role || ')', '; ') FROM participations p2 JOIN actors ac2 ON ac2.id=p2.actor_id WHERE p2.act_id=a.id AND p2.actor_id<>pa.actor_id) AS others,
+       (SELECT count(*) FROM evidence ev WHERE ev.target_type='act' AND ev.target_id=a.id) AS evidence_count
+     FROM participations pa JOIN acts a ON a.id=pa.act_id JOIN events e ON e.id=a.event_id
+     LEFT JOIN places pl ON pl.id=a.place_id LEFT JOIN vocab v ON v.kind='act_type' AND v.code=a.act_type
+     WHERE pa.actor_id=? ORDER BY a.date_start`
+  ).bind(actorId).all();
+  return { actor, acts: results };
+}
+
+export async function stats(env: Env) {
+  const one = async (sql: string) => ((await env.DB.prepare(sql).first<any>())?.n ?? 0);
+  return {
+    events: await one('SELECT count(*) n FROM events'),
+    acts: await one('SELECT count(*) n FROM acts'),
+    actors: await one('SELECT count(*) n FROM actors'),
+    sources: await one('SELECT count(*) n FROM sources'),
+    drafts: await one("SELECT count(*) n FROM batches WHERE status='draft'"),
+  };
+}
+
+// ---------- upload queue ----------
+export async function queueSource(env: Env, s: { title: string; url?: string; kind?: string; author_org?: string; text?: string; file?: File }, who: string) {
+  const id = newId('src');
+  let fileKey: string | null = null, ctype: string | null = null;
+  if (s.file && s.file.size) {
+    fileKey = `sources/${id}/${s.file.name.replace(/[^\w.\- ]/g, '_')}`;
+    ctype = s.file.type || 'application/octet-stream';
+    await env.FILES.put(fileKey, await s.file.arrayBuffer(), { httpMetadata: { contentType: ctype } });
+  }
+  await env.DB.batch([
+    env.DB.prepare('INSERT INTO sources (id,title,kind,author_org,url,text,file_key,content_type,queue_status,created_by) VALUES (?,?,?,?,?,?,?,?,?,?)')
+      .bind(id, s.title, s.kind || 'report', s.author_org || null, s.url || null, s.text || null, fileKey, ctype, 'waiting', who),
+    env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id) VALUES (?,?,?,?,?)').bind(who, 'web', 'upload', 'source', id),
+  ]);
+  return { source_id: id };
+}
+
+export async function listQueue(env: Env) {
+  return (await env.DB.prepare("SELECT id,title,kind,author_org,url,file_key,content_type,created_by,created_at FROM sources WHERE queue_status='waiting' ORDER BY created_at").all()).results;
+}
+
+export async function markCoded(env: Env, sourceId: string) {
+  await env.DB.prepare("UPDATE sources SET queue_status='coded' WHERE id=? AND queue_status='waiting'").bind(sourceId).run();
+}
+
+// ---------- narratives ----------
+export async function saveNarrative(env: Env, n: any, who: string, via: string) {
+  const id = newId('nar');
+  await env.DB.prepare('INSERT INTO narratives (id,event_id,title,body,footnotes,audience,created_by,via) VALUES (?,?,?,?,?,?,?,?)')
+    .bind(id, n.event_id, n.title ?? null, n.body, JSON.stringify(n.footnotes || []), n.audience || 'court', who, via).run();
+  return { narrative_id: id };
+}
+
+export async function latestNarrative(env: Env, eventId: string) {
+  const r = await env.DB.prepare('SELECT * FROM narratives WHERE event_id=? ORDER BY created_at DESC LIMIT 1').bind(eventId).first<any>();
+  return r ? { ...r, footnotes: JSON.parse(r.footnotes || '[]') } : null;
+}
+
+// ---------- decisions (legal sources) and precedents ----------
+export interface DecisionInput {
+  body: string; reference?: string; title: string; complainant?: string; respondent?: string; decision_date?: string;
+  stage?: string; outcome?: string; summary?: string; remedies?: string[];
+  findings?: { instrument: string; provision: string; topic?: string; finding: string; reasoning_quote?: string; locator?: string }[];
+}
+
+export function decisionStatements(env: Env, d: DecisionInput, sourceId: string, batchId: string) {
+  const db = env.DB, id = newId('dec');
+  const st: D1PreparedStatement[] = [
+    db.prepare('INSERT INTO decisions (id,source_id,body,reference,title,complainant,respondent,decision_date,stage,outcome,summary,remedies,batch_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .bind(id, sourceId, d.body, d.reference ?? null, d.title, d.complainant ?? null, d.respondent ?? null, d.decision_date ?? null, d.stage ?? null, d.outcome ?? null, d.summary ?? null, JSON.stringify(d.remedies || []), batchId),
+    db.prepare('INSERT INTO search_index (entity,id,title,body) VALUES (?,?,?,?)').bind('decision', id, `${d.reference || ''} ${d.title}`, [d.body, d.respondent, d.summary, ...(d.findings || []).map(f => `${f.instrument} ${f.provision} ${f.topic || ''}`)].filter(Boolean).join(' ')),
+  ];
+  for (const f of d.findings || [])
+    st.push(db.prepare('INSERT INTO decision_findings (id,decision_id,instrument,provision,topic,finding,reasoning_quote,locator,batch_id) VALUES (?,?,?,?,?,?,?,?,?)')
+      .bind(newId('fnd'), id, f.instrument, f.provision, f.topic ?? null, f.finding, f.reasoning_quote ?? null, f.locator ?? null, batchId));
+  return { id, st };
+}
+
+export async function listDecisions(env: Env) {
+  return (await env.DB.prepare(`SELECT d.*, (SELECT count(*) FROM decision_findings f WHERE f.decision_id=d.id AND f.finding='violated') AS violations FROM decisions d ORDER BY d.decision_date DESC`).all()).results;
+}
+
+export async function getDecision(env: Env, id: string) {
+  const d = await env.DB.prepare('SELECT d.*, s.url AS source_url, s.title AS source_title FROM decisions d LEFT JOIN sources s ON s.id=d.source_id WHERE d.id=?').bind(id).first<any>();
+  if (!d) return null;
+  const { results: findings } = await env.DB.prepare('SELECT * FROM decision_findings WHERE decision_id=? ORDER BY instrument, CAST(replace(replace(provision,\'Article \',\'\'),\'(\',\'.\') AS REAL)').bind(id).all();
+  const { results: events } = await env.DB.prepare('SELECT id, title, date_text FROM events WHERE batch_id=?').bind(d.batch_id).all();
+  const num = (f: any) => parseFloat((String(f.provision).match(/\d+(\.\d+)?/) || ['999'])[0]);
+  const rank = (f: any) => (f.instrument === 'African Charter' ? 0 : 1);
+  findings.sort((a: any, b: any) => rank(a) - rank(b) || String(a.instrument).localeCompare(String(b.instrument)) || num(a) - num(b));
+  return { ...d, remedies: JSON.parse(d.remedies || '[]'), findings, events };
+}
+
+// Precedents for Claude: every decision with its findings (compact). Fine for hundreds; add FTS ranking beyond that.
+export async function precedentDigest(env: Env, limit = 60) {
+  const { results } = await env.DB.prepare(
+    `SELECT d.id, d.body, d.reference, d.title, d.respondent, d.decision_date, d.outcome, d.summary,
+       (SELECT group_concat(f.instrument || ' ' || f.provision || ' (' || coalesce(f.topic,'') || '): ' || f.finding, '; ') FROM decision_findings f WHERE f.decision_id=d.id) AS findings
+     FROM decisions d WHERE d.status != 'rejected' ORDER BY d.decision_date DESC LIMIT ?`).bind(limit).all();
+  return results;
+}
+
+export async function saveLegalAnalysis(env: Env, a: any, who: string, via: string) {
+  const id = newId('law');
+  const { event_id, ...analysis } = a;
+  await env.DB.batch([
+    env.DB.prepare('INSERT INTO legal_analyses (id,event_id,analysis,created_by,via) VALUES (?,?,?,?,?)').bind(id, event_id, JSON.stringify(analysis), who, via),
+    env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id) VALUES (?,?,?,?,?)').bind(who, via, 'legal_analysis', 'event', event_id),
+  ]);
+  return { analysis_id: id };
+}
+
+export async function latestLegalAnalysis(env: Env, eventId: string) {
+  const r = await env.DB.prepare('SELECT * FROM legal_analyses WHERE event_id=? ORDER BY created_at DESC LIMIT 1').bind(eventId).first<any>();
+  return r ? { ...r, analysis: JSON.parse(r.analysis) } : null;
+}
