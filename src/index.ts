@@ -10,7 +10,7 @@ import { currentUser, type User } from './auth';
 import { adminPage, adminPost, loadExamples, wipePage } from './admin';
 import { page, h, badge, actLabel, who, quote, checksList, networkSvg, autoNarrative, savedNarrative, faviconSvg, legalSection, findingsTable, chips, safeUrl, setDemo } from './ui';
 
-const VERSION = '0.12.1';
+const VERSION = '0.13.0';
 
 // Security headers on every response
 function secure(res: Response, isPublicAsset = false) {
@@ -37,9 +37,18 @@ async function enqueue(req: Request, env: Env, job: any, back: string) {
     const r = await env.DB.prepare("UPDATE sources SET queue_status='coding', queue_started=datetime('now') WHERE id=? AND queue_status<>'coding'").bind(job.id).run();
     if (!r.meta.changes) return Response.redirect(new URL(back, req.url).toString(), 303);
   }
+  await track(env, job, back);
   await env.JOBS!.send(job);
   return Response.redirect(new URL(back, req.url).toString(), 303);
 }
+// Every background job gets a row, so the status bar on each page can show it running, finished or failed.
+async function track(env: Env, job: any, back: string, who = '') {
+  job.jid = D.newId('job');
+  await env.DB.prepare('INSERT INTO jobs (id, kind, target, created_by) VALUES (?,?,?,?)').bind(job.jid, job.job, back.split('?')[0].split('#')[0] + (back.includes('#') ? '#' + back.split('#')[1] : ''), who || null).run();
+}
+const jobMark = (env: Env, jid: string | undefined, status: string, error?: string) => jid
+  ? env.DB.prepare(`UPDATE jobs SET status=?1, error=?2, started_at=coalesce(started_at, datetime('now')), finished_at=CASE WHEN ?1 IN ('done','failed') THEN datetime('now') END WHERE id=?3`).bind(status, error ? String(error).slice(0, 500) : null, jid).run().catch(() => {})
+  : Promise.resolve();
 
 export default {
   // Background jobs: the AI can take minutes on long reports, so it runs here, with retries.
@@ -48,6 +57,7 @@ export default {
     for (const msg of batch.messages) {
       const j = msg.body;
       try {
+        await jobMark(env, j.jid, 'running');
         if (j.job === 'code') await codeSource(env, j.id);
         if (j.job === 'review') await reviewCase(env, j.id, j.forum);
         if (j.job === 'narrative') await writeNarrative(env, j.id);
@@ -56,10 +66,13 @@ export default {
         if (j.job === 'case_narrative') await writeCaseNarrative(env, j.id);
         if (j.job === 'recheck') await recheckSource(env, j.id, j.who || 'system');
         if (j.job === 'suggest_cases') await suggestCases(env, j.id === 'all' ? 'all' : 'unsorted');
+        await jobMark(env, j.jid, 'done');
         msg.ack();
       } catch (e: any) {
         console.error(`Job ${j.job} ${j.id} failed: ${e?.message}`);
         // Retrying a rejected request or a bad file only repeats the error, so drop it.
+        const last = e instanceof PermanentError || (msg.attempts || 1) >= 3;
+        await jobMark(env, j.jid, last ? 'failed' : 'retrying', e?.message || 'It stopped without saying why.');
         if (e instanceof PermanentError) msg.ack(); else msg.retry({ delaySeconds: 30 });
       }
     }
@@ -139,7 +152,7 @@ export default {
       }
       if ((m = p.match(/^\/sources\/([\w]+)\/recheck$/)) && req.method === 'POST') {
         // Reading a PDF takes a while, so it runs in the background when a job queue is there
-        if (env.JOBS) await env.JOBS.send({ job: 'recheck', id: m[1], who: user }); else await recheckSource(env, m[1], user);
+        if (env.JOBS) { const job: any = { job: 'recheck', id: m[1], who: user }; await track(env, job, `/sources/${m[1]}/integrity`, user); await env.JOBS.send(job); } else await recheckSource(env, m[1], user);
         return Response.redirect(new URL(`/sources/${m[1]}/integrity?msg=recheck`, req.url).toString(), 303);
       }
       if ((m = p.match(/^\/actors\/([\w]+)\/(merge|unmerge)$/)) && req.method === 'POST') {
@@ -220,6 +233,12 @@ export default {
       if ((m = p.match(/^\/actors\/([\w]+)$/))) return actorPage(env, m[1], org, u.admin, url.searchParams.get('msg'));
       if (p === '/search') return searchPage(env, url.searchParams.get('q') || '', org);
       if ((m = p.match(/^\/files\/(.+)$/))) return file(env, decodeURIComponent(m[1]));
+      if (p === '/jobs.json') {
+        // What is running in the background right now, what just finished, and what failed in the last 10 minutes
+        const rows = u.demo ? [] : (await env.DB.prepare(`SELECT id, kind, target, status, error, cast((julianday('now') - julianday(created_at)) * 86400 AS INTEGER) AS secs FROM jobs
+          WHERE (status IN ('queued','running','retrying') AND created_at > datetime('now','-25 minutes')) OR (status='failed' AND finished_at > datetime('now','-10 minutes')) OR (status='done' AND finished_at > datetime('now','-30 seconds')) ORDER BY created_at`).all<any>()).results;
+        return Response.json({ jobs: rows }, { headers: { 'cache-control': 'no-store' } });
+      }
       if (p === '/help') return helpPage(org, env.SECOND_REVIEWER === 'true');
       if (p === '/accessibility') return page('Accessibility statement', accessibility, p, org);
       return page('Not found', '<h1>Page not found</h1><p><a href="/">Back home</a></p>', p, org);
@@ -241,7 +260,7 @@ const MSG: Record<string, string> = {
   suggest: 'The AI is reading your events and working out how they group. Reload in a minute or two.',
   review: 'The AI is checking this case. Refresh in a minute to see the legal review.',
   narrative: 'The AI is writing the narrative. Refresh in a minute or two.',
-  legal: 'The AI is building the legal analysis. Refresh in a minute or two (a few minutes for a large case).',
+  legal: 'The AI is building the legal analysis. A large case takes a few minutes. The bar at the top of the page shows it working, and this page reloads by itself when it is ready.',
   recheck: 'Checking the quotes against the file. For a PDF this takes up to a minute: reload this page to see the result.',
   merged: 'Merged. Every role the other entry had is now here, its name is kept below, and the merge is in the activity log. You can undo it on this page.',
   unmerged: 'Separated again. Each entry has its own roles back.',

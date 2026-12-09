@@ -62,6 +62,10 @@ h2[id]{scroll-margin-top:120px}
 .toc{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 0}.toc a{font-size:14px}
 footer.site{max-width:1100px;margin:auto;padding:24px 16px 120px;color:var(--muted);font-size:14px;border-top:1px solid var(--line)}
 nav.bottom{display:none}
+.btn.busy{pointer-events:none;opacity:.85}.btn.busy::before{content:'';display:inline-block;width:.9em;height:.9em;margin-right:.5em;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;vertical-align:-.12em;animation:spin .7s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.jobs{max-width:1100px;margin:10px auto 0;padding:0 16px}.jobs div{display:flex;gap:10px;align-items:center;background:var(--warn-bg);border:1px solid var(--line);border-radius:10px;padding:9px 14px;margin-bottom:6px;font-size:15px}.jobs .sp{flex:none;width:1em;height:1em;border:2px solid var(--ink);border-right-color:transparent;border-radius:50%;animation:spin .8s linear infinite}.jobs .bad{border-color:var(--bad)}.jobs .ok{border-color:var(--accent)}
+@media (prefers-reduced-motion:reduce){.btn.busy::before,.jobs .sp{animation-duration:4s}}
 .vq.ok{color:var(--accent)}.vq.bad{color:var(--bad);font-weight:700}
 .keep{display:inline-flex;align-items:center;gap:6px;font-size:14px;font-weight:600;color:var(--accent);background:#e8f3ef;border-radius:999px;padding:3px 10px;margin:0 6px 0 0;cursor:pointer}.keep input{width:auto;margin:0}.keep.big{font-size:15px;vertical-align:middle}
 .outrec{opacity:.6}.outrec strong{text-decoration:line-through}
@@ -86,7 +90,7 @@ nav.bottom{display:none}
 @media print{header.top,nav.bottom,footer.site,.noprint{display:none!important}main{padding:0}body{background:#fff}.card{border:0;padding:0}}
 `;
 
-const NAV = [['/', 'Home', '⌂'], ['/cases', 'Cases', '▣'], ['/upload', 'Hand in', '＋'], ['/events', 'Events', '▤'], ['/actors', 'People', '◉'], ['/law', 'Law', '§'], ['/search', 'Search', '⌕'], ['/admin', 'Admin', '⚙']];
+const NAV = [['/', 'Home', '⌂'], ['/upload', 'Hand in', '＋'], ['/events', 'Events', '▤'], ['/cases', 'Cases', '▣'], ['/actors', 'People', '◉'], ['/law', 'Law', '§'], ['/search', 'Search', '⌕'], ['/admin', 'Admin', '⚙']];
 const BOTTOM = NAV.filter(n => n[0] !== '/law' && n[0] !== '/admin' && n[0] !== '/actors');
 
 // The public demo: read-only, example data, no kill switch.
@@ -110,8 +114,40 @@ export function page(title: string, body: string, path = '/', org = 'Evidence De
 <button class="burger" aria-label="Menu" aria-expanded="false" aria-controls="mainnav" onclick="const n=document.getElementById('mainnav');const o=n.classList.toggle('open');this.setAttribute('aria-expanded',o)">☰</button>
 <nav class="main" id="mainnav" aria-label="Main">${links}</nav>
 ${DEMO ? '' : `<details class="kill"><summary aria-label="Kill switch"><span aria-hidden="true">⏻</span><span class="kl">Kill switch</span></summary><div class="menu"><p>Deletes every record and file in this workspace.</p><a class="btn bad" href="/admin/wipe">Delete everything…</a></div></details>`}</div></header>
+<div id="jobs" class="jobs noprint" role="status" aria-live="polite" hidden></div>
 <main id="main">${DEMO ? '<div class="card" role="note" style="background:var(--warn-bg);margin-bottom:16px"><strong>Public demo.</strong> Two public examples, read-only: a Human Rights Watch release on Goma and an African Commission decision. Buttons that change things are switched off, and no AI runs here. <a href="https://evidencedesk.org/install/">Install your own</a></div>' : ''}${body}</main>
 <footer class="site"><p>${h(org)} · ${DEMO ? 'public demo with example data' : 'private workspace, not indexed by search engines'} · <a href="/help">Help</a> · <a href="/accessibility">Accessibility statement</a></p></footer>
+<script>
+/* A wheel inside the button that was pressed, so a click always shows that something is happening. */
+document.addEventListener('submit', function (e) { var b = e.submitter || e.target.querySelector('button'); if (b) { b.classList.add('busy'); b.setAttribute('aria-busy', 'true'); setTimeout(function () { b.disabled = true; }, 0); } });
+window.addEventListener('pageshow', function () { document.querySelectorAll('.btn.busy').forEach(function (b) { b.classList.remove('busy'); b.disabled = false; b.removeAttribute('aria-busy'); }); });
+/* Status bar: what the AI is doing in the background, when it finishes and when it fails. */
+(function () {
+  var bar = document.getElementById('jobs'); if (!bar) return;
+  var NAMES = { code: 'Reading and coding a source', review: 'Checking what is missing', narrative: 'Writing the narrative', legal: 'Legal analysis of an event', case_legal: 'Legal analysis of the case', case_narrative: 'Writing the case narrative', recheck: 'Checking the quotes against the file', suggest_cases: 'Grouping events into cases' };
+  var seen = {}, finished = [];
+  function row(cls, text, link, linkText) { var d = document.createElement('div'); if (cls === 'sp') { var s = document.createElement('span'); s.className = 'sp'; d.appendChild(s); } else d.className = cls; var t = document.createElement('span'); t.textContent = text; d.appendChild(t); if (link) { var a = document.createElement('a'); a.href = link; a.textContent = linkText; d.appendChild(a); } return d; }
+  function mins(s) { return s < 60 ? 'just started' : Math.floor(s / 60) + ' min'; }
+  function tick() {
+    fetch('/jobs.json', { credentials: 'same-origin' }).then(function (r) { return r.json(); }).then(function (d) {
+      var act = [], fail = [], now = {};
+      d.jobs.forEach(function (j) { now[j.id] = j.status; if (j.status === 'failed') fail.push(j); else if (j.status !== 'done') act.push(j); });
+      Object.keys(seen).forEach(function (id) { if (now[id] === 'done' || now[id] === undefined) { finished.push(seen[id]); delete seen[id]; } else if (now[id] === 'failed') delete seen[id]; });
+      act.forEach(function (j) { seen[j.id] = j; });
+      var here = finished.filter(function (j) { return j.target && j.target.split('#')[0] === location.pathname; });
+      var typing = /^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || '');
+      if (here.length && !typing) { location.replace(here[0].target.split('#')[0] + (here[0].target.indexOf('#') > -1 ? '#' + here[0].target.split('#')[1] : '')); if (here[0].target.indexOf('#') > -1) location.reload(); return; }
+      bar.textContent = '';
+      act.forEach(function (j) { bar.appendChild(row('sp', (NAMES[j.kind] || 'Working') + (j.status === 'retrying' ? ': a first try failed, trying again' : j.status === 'queued' ? ': waiting to start' : ': working') + ' (' + mins(j.secs) + '). You can leave this page.', '', '')); });
+      finished.forEach(function (j) { bar.appendChild(row('ok', (NAMES[j.kind] || 'Work') + ' is finished.', j.target || '/', 'See it')); });
+      fail.forEach(function (j) { bar.appendChild(row('bad', (NAMES[j.kind] || 'Work') + ' failed: ' + (j.error || 'no reason given'), '', '')); });
+      bar.hidden = !(act.length || finished.length || fail.length);
+      setTimeout(tick, act.length ? 5000 : 30000);
+    }).catch(function () { setTimeout(tick, 30000); });
+  }
+  tick();
+})();
+</script>
 <nav class="bottom" aria-label="Quick links">${bottom}</nav>
 </body></html>`, { headers: { 'content-type': 'text/html; charset=utf-8' } });
 }
