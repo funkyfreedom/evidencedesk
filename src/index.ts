@@ -10,7 +10,7 @@ import { currentUser, type User } from './auth';
 import { adminPage, adminPost, loadExamples, wipePage } from './admin';
 import { page, h, badge, actLabel, who, quote, checksList, networkSvg, autoNarrative, savedNarrative, faviconSvg, legalSection, findingsTable, chips, safeUrl, setDemo } from './ui';
 
-const VERSION = '0.12.0';
+const VERSION = '0.12.1';
 
 // Security headers on every response
 function secure(res: Response, isPublicAsset = false) {
@@ -111,7 +111,7 @@ export default {
       if (p === '/events') return eventsList(env, org, url.searchParams.get('case'));
       if (p === '/cases') {
         if (req.method === 'POST') { const f = await req.formData(); const id = await D.createCase(env, String(f.get('title') || 'Untitled case').slice(0, 200), String(f.get('description') || '').slice(0, 2000), user, { country: String(f.get('country') || '').slice(0, 120), period: String(f.get('period') || '').slice(0, 120) }); return Response.redirect(new URL(`/cases/${id}`, req.url).toString(), 303); }
-        return casesList(env, org);
+        return casesList(env, org, url.searchParams.get('msg'));
       }
       let m;
       if ((m = p.match(/^\/events\/([\w]+)$/))) return casePage(env, m[1], org, url.searchParams.get('msg'), u.admin);
@@ -245,6 +245,9 @@ const MSG: Record<string, string> = {
   recheck: 'Checking the quotes against the file. For a PDF this takes up to a minute: reload this page to see the result.',
   merged: 'Merged. Every role the other entry had is now here, its name is kept below, and the merge is in the activity log. You can undo it on this page.',
   unmerged: 'Separated again. Each entry has its own roles back.',
+  sugdone: 'Done. The cases were created and the events filed in them.',
+  sugpart: 'Done. Some events in the proposal no longer exist, because their source was deleted since, so they were left out.',
+  sugold: 'That proposal was already applied or replaced, so nothing was changed. Run the grouping again for a fresh one.',
   lawsaved: 'Saved. Legal analyses written from now on use this selection. Earlier ones keep the law they were written with.',
   nokey: 'No AI is connected yet. Add your AI provider\'s key as the Cloudflare secret AI_API_KEY (see Admin for the settings).',
 };
@@ -370,26 +373,34 @@ ${(sug.payload.left_out || []).length ? `<h2>Left out</h2><ul>${sug.payload.left
 
 async function suggestApply(req: Request, env: Env, user: string) {
   const f = await req.formData();
+  const sid = String(f.get('sid') || '');
+  // A proposal is applied once. A second click, or an old page, changes nothing.
+  const sug = await env.DB.prepare('SELECT status FROM case_suggestions WHERE id=?').bind(sid).first<any>();
+  if (!sug || sug.status !== 'pending') return Response.redirect(new URL('/cases?msg=sugold', req.url).toString(), 303);
+  const live = await D.existingEvents(env);
   const n = Number(f.get('n') || 0);
-  let made = 0;
+  let skipped = 0;
   for (let i = 0; i < n; i++) {
     if (f.get(`g${i}_on`) !== '1') continue;
-    const evs = f.getAll(`g${i}_ev`).map(String).filter(Boolean);
-    if (!evs.length) continue;
+    const all = f.getAll(`g${i}_ev`).map(String).filter(Boolean);
+    const evs = all.filter(e => live.has(e));          // events deleted since the proposal was made are left out
+    skipped += all.length - evs.length;
+    if (!evs.length) continue;                          // never create an empty case
     let cid = String(f.get(`g${i}_case`) || '');
-    if (!cid) { cid = await D.createCase(env, String(f.get(`g${i}_title`) || 'Untitled case').slice(0, 200), String(f.get(`g${i}_desc`) || '').slice(0, 2000), user, { country: String(f.get(`g${i}_country`) || ''), period: String(f.get(`g${i}_period`) || '') }); made++; }
+    if (cid && !(await env.DB.prepare('SELECT 1 FROM cases WHERE id=?').bind(cid).first())) cid = '';
+    if (!cid) cid = await D.createCase(env, String(f.get(`g${i}_title`) || 'Untitled case').slice(0, 200), String(f.get(`g${i}_desc`) || '').slice(0, 2000), user, { country: String(f.get(`g${i}_country`) || ''), period: String(f.get(`g${i}_period`) || '') });
     for (const e of evs) await D.setCaseEvent(env, cid, e, true, user);
   }
-  await D.closeCaseSuggestion(env, String(f.get('sid')), 'applied');
-  return Response.redirect(new URL('/cases', req.url).toString(), 303);
+  await D.closeCaseSuggestion(env, sid, 'applied');
+  return Response.redirect(new URL(`/cases?msg=${skipped ? 'sugpart' : 'sugdone'}`, req.url).toString(), 303);
 }
 
-async function casesList(env: Env, org: string) {
+async function casesList(env: Env, org: string, msg?: string | null) {
   const cases = await D.listCases(env);
   const loose = (await D.listEvents(env, 'none') as any[]).length;
   const unsorted = await D.unsortedSources(env);
   const pending = await D.pendingCaseSuggestion(env);
-  return page('Cases', `<h1>Cases</h1><p class="sub">A case is one investigation, dossier or litigation file. Hand your sources in to a case, and the AI codes them into the events inside it. An event can also sit in more than one case.</p>
+  return page('Cases', `${notice(msg)}<h1>Cases</h1><p class="sub">A case is one investigation, dossier or litigation file. Hand your sources in to a case, and the AI codes them into the events inside it. An event can also sit in more than one case.</p>
 <p><a class="btn" href="#new">Start a new case</a></p>
 ${cases.length ? `<table><thead><tr><th>Case</th><th>Events</th><th>Sources</th><th>Period</th></tr></thead><tbody>${cases.map(c => `<tr><td><a href="/cases/${c.id}">${h(c.title)}</a>${c.description || c.country ? `<br><span class="hint">${h([c.country, c.description].filter(Boolean).join(' · '))}</span>` : ''}</td><td>${c.events}</td><td>${c.sources}</td><td>${h(c.period || [c.first_date, c.last_date].filter(Boolean).filter((v: string, i: number, a: string[]) => a.indexOf(v) === i).join(' to '))}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No cases yet.</p>'}
 <h2 id="unsorted">Unsorted</h2>

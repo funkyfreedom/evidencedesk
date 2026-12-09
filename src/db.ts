@@ -796,7 +796,15 @@ export async function saveCaseSuggestion(env: Env, scope: string, payload: any, 
 }
 export async function pendingCaseSuggestion(env: Env) {
   const r = await env.DB.prepare("SELECT * FROM case_suggestions WHERE status='pending' ORDER BY created_at DESC LIMIT 1").first<any>();
-  return r ? { ...r, payload: JSON.parse(r.payload) } : null;
+  if (!r) return null;
+  // Events can be deleted (with their source) after a proposal was made: show only the ones that still exist
+  let payload: any = {}; try { payload = JSON.parse(r.payload); } catch {}
+  const live = await existingEvents(env);
+  payload.groups = (Array.isArray(payload.groups) ? payload.groups : []).map((g: any) => ({ ...g, event_ids: (g.event_ids || []).filter((e: string) => live.has(e)) })).filter((g: any) => g.event_ids.length);
+  return { ...r, payload };
+}
+export async function existingEvents(env: Env): Promise<Set<string>> {
+  return new Set((await env.DB.prepare(`SELECT id FROM events WHERE status NOT IN ${OUT}`).all<any>()).results.map(r => r.id));
 }
 export async function closeCaseSuggestion(env: Env, id: string, status: 'applied' | 'dismissed') {
   await env.DB.prepare('UPDATE case_suggestions SET status=? WHERE id=?').bind(status, id).run();
