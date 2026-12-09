@@ -32,12 +32,12 @@ export const TOOLS = [
           name: { type: 'string' }, pseudonym: { type: 'string' }, description: { type: 'string' },
           count_min: { type: 'integer' }, count_max: { type: 'integer' }, identified_count: { type: 'integer' }, sensitive: { type: 'boolean' } } } },
         events: { type: 'array', items: { type: 'object', required: ['ref', 'title'], properties: {
-          ref: { type: 'string' }, title: { type: 'string' }, summary: { type: 'string' },
+          ref: { type: 'string' }, existing_id: { type: 'string', description: 'Id of an existing event this source also describes. Its acts and evidence are added to that event.' }, title: { type: 'string' }, summary: { type: 'string' },
           date_start: { type: 'string', description: 'ISO date, partial allowed (2025-02)' }, date_end: { type: 'string' },
           date_precision: { type: 'string', enum: ['day', 'month', 'year', 'approx', 'unknown'] }, date_text: { type: 'string', description: 'Date as worded in the source' },
           place_ref: { type: 'string' }, evidence: ev } } },
         acts: { type: 'array', items: { type: 'object', required: ['event_ref', 'act_type'], properties: {
-          ref: { type: 'string' }, event_ref: { type: 'string' }, act_type: { type: 'string' }, description: { type: 'string' },
+          ref: { type: 'string' }, existing_id: { type: 'string', description: 'Id of an existing act this source corroborates. Only new participants and evidence are added.' }, event_ref: { type: 'string' }, act_type: { type: 'string' }, description: { type: 'string' },
           date_start: { type: 'string' }, date_end: { type: 'string' }, date_precision: { type: 'string', enum: ['day', 'month', 'year', 'approx', 'unknown'] }, date_text: { type: 'string' },
           place_ref: { type: 'string' }, victim_count_min: { type: 'integer' }, victim_count_max: { type: 'integer' },
           confidence: { type: 'string', enum: ['confirmed', 'credible', 'alleged'] },

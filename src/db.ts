@@ -59,9 +59,9 @@ export interface IngestInput {
   flags?: string[];
   places?: { ref: string; name: string; parent_ref?: string; kind?: string; existing_id?: string }[];
   actors?: { ref: string; existing_id?: string; kind?: string; name: string; pseudonym?: string; description?: string; count_min?: number; count_max?: number; identified_count?: number; sensitive?: boolean }[];
-  events?: { ref: string; title: string; summary?: string; date_start?: string; date_end?: string; date_precision?: string; date_text?: string; place_ref?: string; evidence?: Ev[] }[];
+  events?: { ref: string; existing_id?: string; title: string; summary?: string; date_start?: string; date_end?: string; date_precision?: string; date_text?: string; place_ref?: string; evidence?: Ev[] }[];
   acts?: {
-    ref?: string; event_ref: string; act_type: string; description?: string; date_start?: string; date_end?: string; date_precision?: string; date_text?: string;
+    ref?: string; existing_id?: string; event_ref: string; act_type: string; description?: string; date_start?: string; date_end?: string; date_precision?: string; date_text?: string;
     place_ref?: string; victim_count_min?: number; victim_count_max?: number; confidence?: string;
     participants?: { actor_ref: string; role: string; role_detail?: string; confidence?: string }[];
     evidence?: Ev[];
@@ -151,7 +151,13 @@ export async function ingestBatch(env: Env, input: IngestInput, who: string, via
 
   // events
   const eventMap: Record<string, string> = {};
+  const reused = new Set<string>();
   for (const e of input.events || []) {
+    if (e.existing_id) {
+      const ok = await db.prepare('SELECT id FROM events WHERE id = ?').bind(e.existing_id).first();
+      if (ok) { eventMap[e.ref] = e.existing_id; reused.add(e.existing_id); addEvidence(e.evidence, 'event', e.existing_id, `event ${e.ref}`); continue; }
+      warnings.push(`Event ${e.existing_id} not found; created a new event instead`);
+    }
     const id = newId('evt');
     eventMap[e.ref] = id;
     stmts.push(db.prepare('INSERT INTO events (id,title,summary,date_start,date_end,date_precision,date_text,place_id,batch_id) VALUES (?,?,?,?,?,?,?,?,?)')
@@ -167,11 +173,15 @@ export async function ingestBatch(env: Env, input: IngestInput, who: string, via
     if (!eventId) { warnings.push(`Act refers to unknown event ${a.event_ref}; skipped`); continue; }
     let type = a.act_type;
     if (!actTypes.has(type)) { warnings.push(`Act type "${type}" is not in the vocabulary; stored as "other"`); type = 'other'; }
-    const id = newId('a');
+    let id = newId('a');
+    const same = a.existing_id ? await db.prepare('SELECT id FROM acts WHERE id = ?').bind(a.existing_id).first<any>() : null;
+    if (a.existing_id && !same) warnings.push(`Act ${a.existing_id} not found; created a new act instead`);
+    if (same) id = same.id; else {
     actCount++;
     stmts.push(db.prepare('INSERT INTO acts (id,event_id,act_type,description,date_start,date_end,date_precision,date_text,place_id,victim_count_min,victim_count_max,confidence,batch_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
       .bind(id, eventId, type, a.description ?? null, a.date_start ?? null, a.date_end ?? null, a.date_precision || 'unknown', a.date_text ?? null, place(a.place_ref), a.victim_count_min ?? null, a.victim_count_max ?? null, a.confidence || 'alleged', batchId));
     stmts.push(db.prepare('INSERT INTO search_index (entity,id,title,body) VALUES (?,?,?,?)').bind('act', id, type.replace(/_/g, ' '), [a.description, a.date_text].filter(Boolean).join(' ')));
+    }
     for (const p of a.participants || []) {
       const actorId = actor(p.actor_ref); if (!actorId) continue;
       let role = p.role; if (!roles.has(role)) { warnings.push(`Role "${role}" unknown; stored as "source"`); role = 'source'; }
@@ -198,8 +208,11 @@ export async function ingestBatch(env: Env, input: IngestInput, who: string, via
   all.push(...warnings);
   stmts.push(db.prepare('UPDATE batches SET flags = ? WHERE id = ?').bind(JSON.stringify(all), batchId));
   stmts.push(db.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)')
-    .bind(who, via, 'ingest', 'batch', batchId, `${Object.keys(eventMap).length} events, ${actCount} acts, ${Object.keys(actorMap).length} actors`));
+    .bind(who, via, 'ingest', 'batch', batchId, `${Object.keys(eventMap).length - reused.size} new events, ${reused.size} existing events, ${actCount} new acts, ${Object.keys(actorMap).length} actors`));
 
+  const caseRow = await db.prepare('SELECT case_id FROM sources WHERE id = ?').bind(sourceId).first<any>().catch(() => null);
+  if (caseRow?.case_id) for (const evId of new Set(Object.values(eventMap)))
+    stmts.push(db.prepare('INSERT OR IGNORE INTO case_events (case_id, event_id) VALUES (?, ?)').bind(caseRow.case_id, evId));
   if (input.source.existing_id) stmts.push(db.prepare("UPDATE sources SET queue_status='coded' WHERE id=? AND queue_status IN ('waiting','coding','failed')").bind(sourceId));
   await db.batch(stmts); // atomic: all or nothing
   return {
@@ -220,7 +233,12 @@ export async function listBatches(env: Env, status?: string) {
 export async function getBatch(env: Env, id: string) {
   const batch = await env.DB.prepare('SELECT b.*, s.title AS source_title, s.url AS source_url, s.author_org FROM batches b LEFT JOIN sources s ON s.id=b.source_id WHERE b.id=?').bind(id).first<any>();
   if (!batch) return null;
-  const { results: events } = await env.DB.prepare('SELECT id FROM events WHERE batch_id=? ORDER BY date_start, created_at').bind(id).all<any>();
+  const { results: events } = await env.DB.prepare(`SELECT id FROM events WHERE batch_id=?1
+    OR id IN (SELECT event_id FROM acts WHERE batch_id=?1)
+    OR id IN (SELECT a.event_id FROM acts a JOIN participations p ON p.act_id=a.id WHERE p.batch_id=?1)
+    OR id IN (SELECT target_id FROM evidence WHERE batch_id=?1 AND target_type='event')
+    OR id IN (SELECT a.event_id FROM acts a JOIN evidence ev ON ev.target_type='act' AND ev.target_id=a.id WHERE ev.batch_id=?1)
+    ORDER BY date_start, created_at`).bind(id).all<any>();
   const files: any[] = [];
   for (const e of events) files.push(await getCaseFile(env, e.id));
   const { results: actors } = await env.DB.prepare('SELECT * FROM actors WHERE batch_id=? ORDER BY kind, name').bind(id).all();
@@ -305,13 +323,75 @@ export async function saveCaseReview(env: Env, r: any, who: string, via: string)
 }
 
 // ---------- browse ----------
-export async function listEvents(env: Env) {
-  return (await env.DB.prepare(
+// Sources that back an event: quotes on the event itself, on its acts, or on the people in its acts.
+const EVENT_SOURCES = `SELECT DISTINCT s.id, s.title FROM evidence ev JOIN sources s ON s.id=ev.source_id
+  WHERE (ev.target_type='event' AND ev.target_id=e.id)
+     OR (ev.target_type='act' AND ev.target_id IN (SELECT id FROM acts WHERE event_id=e.id))
+     OR (ev.target_type='participation' AND ev.target_id IN (SELECT p.id FROM participations p JOIN acts a ON a.id=p.act_id WHERE a.event_id=e.id))`;
+
+export async function listEvents(env: Env, caseId?: string | null) {
+  const rows = (await env.DB.prepare(
     `SELECT e.id, e.title, e.date_text, e.date_start, e.status, p.name AS place_name,
        (SELECT count(*) FROM acts a WHERE a.event_id=e.id) AS acts,
-       (SELECT readiness FROM case_reviews r WHERE r.event_id=e.id ORDER BY created_at DESC LIMIT 1) AS readiness
-     FROM events e LEFT JOIN places p ON p.id=e.place_id ORDER BY e.date_start DESC, e.created_at DESC`
-  ).all()).results;
+       (SELECT readiness FROM case_reviews r WHERE r.event_id=e.id ORDER BY created_at DESC LIMIT 1) AS readiness,
+       (SELECT json_group_array(json_object('id', x.id, 'title', x.title)) FROM (${EVENT_SOURCES}) x) AS sources,
+       (SELECT json_group_array(json_object('id', c.id, 'title', c.title)) FROM case_events ce JOIN cases c ON c.id=ce.case_id WHERE ce.event_id=e.id) AS cases
+     FROM events e LEFT JOIN places p ON p.id=e.place_id
+     WHERE ?1 IS NULL OR e.id IN (SELECT event_id FROM case_events WHERE case_id=?1)
+     ORDER BY e.date_start DESC, e.created_at DESC`
+  ).bind(caseId || null).all()).results as any[];
+  for (const r of rows) { r.sources = JSON.parse(r.sources || '[]'); r.cases = JSON.parse(r.cases || '[]'); }
+  return rows;
+}
+
+export async function eventSources(env: Env, eventId: string) {
+  return (await env.DB.prepare(`SELECT x.id, x.title, s.kind, s.author_org, s.url, s.file_key FROM (${EVENT_SOURCES.replace(/e\.id/g, '?1')}) x JOIN sources s ON s.id=x.id`).bind(eventId).all()).results as any[];
+}
+
+// Cases: groups of events
+export async function listCases(env: Env) {
+  return (await env.DB.prepare(`SELECT c.*, (SELECT count(*) FROM case_events ce WHERE ce.case_id=c.id) AS events,
+     (SELECT count(*) FROM sources s WHERE s.case_id=c.id OR s.id IN (SELECT ev.source_id FROM evidence ev WHERE (ev.target_type='event' AND ev.target_id IN (SELECT event_id FROM case_events WHERE case_id=c.id))
+        OR (ev.target_type='act' AND ev.target_id IN (SELECT a.id FROM acts a JOIN case_events ce ON ce.event_id=a.event_id WHERE ce.case_id=c.id)))) AS sources,
+     (SELECT min(e.date_start) FROM events e JOIN case_events ce ON ce.event_id=e.id WHERE ce.case_id=c.id) AS first_date,
+     (SELECT max(coalesce(e.date_end, e.date_start)) FROM events e JOIN case_events ce ON ce.event_id=e.id WHERE ce.case_id=c.id) AS last_date
+     FROM cases c ORDER BY c.created_at DESC`).all()).results as any[];
+}
+export async function getCase(env: Env, id: string) {
+  const c = await env.DB.prepare('SELECT * FROM cases WHERE id=?').bind(id).first<any>();
+  if (!c) return null;
+  const events = await listEvents(env, id);
+  const sources = (await env.DB.prepare(`SELECT id, title, kind, queue_status, created_at FROM sources WHERE case_id=?1
+     OR id IN (SELECT ev.source_id FROM evidence ev WHERE (ev.target_type='event' AND ev.target_id IN (SELECT event_id FROM case_events WHERE case_id=?1))
+       OR (ev.target_type='act' AND ev.target_id IN (SELECT a.id FROM acts a JOIN case_events ce ON ce.event_id=a.event_id WHERE ce.case_id=?1)))
+     ORDER BY created_at`).bind(id).all()).results as any[];
+  const people = (await env.DB.prepare(`SELECT ac.id, ac.name, ac.kind, group_concat(DISTINCT p.role) AS roles FROM participations p
+     JOIN actors ac ON ac.id=p.actor_id JOIN acts a ON a.id=p.act_id JOIN case_events ce ON ce.event_id=a.event_id
+     WHERE ce.case_id=? GROUP BY ac.id ORDER BY ac.name`).bind(id).all()).results as any[];
+  return { case: c, events, sources, people };
+}
+export async function createCase(env: Env, title: string, description: string, who: string) {
+  const id = newId('case');
+  await env.DB.batch([
+    env.DB.prepare('INSERT INTO cases (id,title,description,created_by) VALUES (?,?,?,?)').bind(id, title, description || null, who),
+    env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind(who, 'web', 'create', 'case', id, title),
+  ]);
+  return id;
+}
+export async function setCaseEvent(env: Env, caseId: string, eventId: string, add: boolean, who: string) {
+  await env.DB.batch([
+    add ? env.DB.prepare('INSERT OR IGNORE INTO case_events (case_id,event_id) VALUES (?,?)').bind(caseId, eventId)
+        : env.DB.prepare('DELETE FROM case_events WHERE case_id=? AND event_id=?').bind(caseId, eventId),
+    env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind(who, 'web', add ? 'case_add_event' : 'case_remove_event', 'case', caseId, eventId),
+  ]);
+}
+export async function deleteCase(env: Env, caseId: string, who: string) {
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM case_events WHERE case_id=?').bind(caseId),
+    env.DB.prepare('UPDATE sources SET case_id=NULL WHERE case_id=?').bind(caseId),
+    env.DB.prepare('DELETE FROM cases WHERE id=?').bind(caseId),
+    env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id) VALUES (?,?,?,?,?)').bind(who, 'web', 'delete', 'case', caseId),
+  ]);
 }
 
 export async function listActors(env: Env) {
@@ -350,7 +430,7 @@ export async function stats(env: Env) {
 }
 
 // ---------- upload queue ----------
-export async function queueSource(env: Env, s: { title: string; url?: string; kind?: string; author_org?: string; text?: string; file?: File }, who: string) {
+export async function queueSource(env: Env, s: { title: string; url?: string; kind?: string; author_org?: string; text?: string; file?: File; case_id?: string | null }, who: string) {
   const id = newId('src');
   let fileKey: string | null = null, ctype: string | null = null;
   if (s.file && s.file.size) {
@@ -359,8 +439,8 @@ export async function queueSource(env: Env, s: { title: string; url?: string; ki
     await env.FILES.put(fileKey, await s.file.arrayBuffer(), { httpMetadata: { contentType: ctype } });
   }
   await env.DB.batch([
-    env.DB.prepare('INSERT INTO sources (id,title,kind,author_org,url,text,file_key,content_type,queue_status,created_by) VALUES (?,?,?,?,?,?,?,?,?,?)')
-      .bind(id, s.title, s.kind || 'report', s.author_org || null, s.url || null, s.text || null, fileKey, ctype, 'waiting', who),
+    env.DB.prepare('INSERT INTO sources (id,title,kind,author_org,url,text,file_key,content_type,queue_status,created_by,case_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+      .bind(id, s.title, s.kind || 'report', s.author_org || null, s.url || null, s.text || null, fileKey, ctype, 'waiting', who, s.case_id || null),
     env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id) VALUES (?,?,?,?,?)').bind(who, 'web', 'upload', 'source', id),
   ]);
   return { source_id: id };
@@ -459,7 +539,13 @@ export async function deleteSource(env: Env, sourceId: string, who: string) {
   const DEC = `(SELECT id FROM decisions WHERE source_id=?1 OR batch_id IN ${B})`;
   const q = (sql: string) => db.prepare(sql).bind(sourceId);
   const stmts = [
+    // An event or act that another source also adds to stays, and is handed over to that source's batch
+    q(`UPDATE events SET batch_id=(SELECT a.batch_id FROM acts a WHERE a.event_id=events.id AND a.batch_id NOT IN ${B} LIMIT 1)
+       WHERE batch_id IN ${B} AND EXISTS (SELECT 1 FROM acts a WHERE a.event_id=events.id AND a.batch_id NOT IN ${B})`),
+    q(`UPDATE acts SET batch_id=(SELECT p.batch_id FROM participations p WHERE p.act_id=acts.id AND p.batch_id NOT IN ${B} LIMIT 1)
+       WHERE batch_id IN ${B} AND event_id NOT IN ${EV} AND EXISTS (SELECT 1 FROM participations p WHERE p.act_id=acts.id AND p.batch_id NOT IN ${B})`),
     q(`DELETE FROM search_index WHERE (entity='event' AND id IN ${EV}) OR (entity='source' AND id=?1)`),
+    q(`DELETE FROM case_events WHERE event_id IN ${EV}`),
     q(`DELETE FROM evidence WHERE source_id=?1 OR batch_id IN ${B} OR (target_type='act' AND target_id IN ${ACT}) OR (target_type='event' AND target_id IN ${EV}) OR (target_type='participation' AND target_id IN (SELECT id FROM participations WHERE batch_id IN ${B} OR act_id IN ${ACT}))`),
     q(`DELETE FROM participations WHERE batch_id IN ${B} OR act_id IN ${ACT}`),
     q(`DELETE FROM responses WHERE batch_id IN ${B} OR event_id IN ${EV}`),

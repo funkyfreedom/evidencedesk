@@ -7,6 +7,7 @@ import m0002 from '../migrations/0002_queue_narratives.sql';
 import m0003 from '../migrations/0003_api_keys.sql';
 import m0004 from '../migrations/0004_legal.sql';
 import m0005 from '../migrations/0005_queue_started.sql';
+import m0006 from '../migrations/0006_cases.sql';
 
 const MIGRATIONS: [string, string][] = [
   ['0001_init', m0001],
@@ -14,6 +15,7 @@ const MIGRATIONS: [string, string][] = [
   ['0003_api_keys', m0003],
   ['0004_legal', m0004],
   ['0005_queue_started', m0005],
+  ['0006_cases', m0006],
 ];
 
 let done = false;

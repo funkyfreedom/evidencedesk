@@ -13,8 +13,8 @@ header.top{position:sticky;top:0;z-index:5;background:var(--brand);color:#fff}
 header.top .in{max-width:1100px;margin:auto;display:flex;align-items:center;gap:16px;padding:10px 16px}
 .logo{display:flex;align-items:center;gap:10px;color:#fff;text-decoration:none;font-weight:600;white-space:nowrap;font-size:18px}
 .logo img{width:28px;height:28px}
-nav.main{display:flex;gap:4px;margin-left:auto}
-nav.main a{color:#dfe7ef;text-decoration:none;padding:6px 10px;border-radius:8px;font-size:15px}
+nav.main{display:flex;gap:2px;margin-left:auto}
+nav.main a{color:#dfe7ef;text-decoration:none;padding:6px 8px;border-radius:8px;font-size:15px}
 nav.main a[aria-current=page],nav.main a:hover{background:rgba(255,255,255,.12);color:#fff}
 .burger{display:none;margin-left:auto;background:none;border:0;color:#fff;font-size:26px;line-height:1;padding:4px 8px;cursor:pointer}
 main{max-width:1100px;margin:auto;padding:20px 16px 110px}
@@ -34,6 +34,7 @@ h1{font-size:28px;line-height:1.25;margin:8px 0 6px}h2{font-size:21px;margin:30p
 .elements{list-style:none;padding:0;margin:6px 0 0}.elements li{display:flex;gap:10px;align-items:baseline;padding:5px 0;border-top:1px solid var(--line)}.elements li .badge{min-width:66px;text-align:center}
 .warnbox{background:var(--warn-bg);border:1px solid #f0d9a8;border-radius:var(--radius);padding:10px 14px;margin:0 0 12px;font-size:15px}
 .b-confirmed{background:var(--accent-bg);color:var(--accent)}.b-credible{background:#e7eefb;color:#1f4f8f}.b-alleged{background:#eef0f3;color:#38414d}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .chip{display:inline-block;margin:2px 4px 2px 0;padding:2px 10px;border-radius:99px;font-size:14px;border:1px solid var(--line);background:#fff;text-decoration:none;color:var(--ink)}
 .chip.perpetrator,.chip.commander{border-color:#e9b8b8;background:#fdf3f3}.chip.victim{border-color:#b9cfee;background:#f2f7fd}
 .quote{border-left:3px solid #c9d3dd;margin:8px 0;padding:4px 0 4px 12px;color:#2c3744;font-size:15px}
@@ -54,10 +55,12 @@ textarea{min-height:140px}.hint{color:var(--muted);font-size:14px;margin:2px 0 0
 .net{overflow-x:auto;background:#fff;border:1px solid var(--line);border-radius:var(--radius);padding:8px}
 .net svg{min-width:760px;width:100%;height:auto;display:block}
 .legend{font-size:14px;color:var(--muted);margin:6px 0}.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin:0 4px 0 12px;vertical-align:-1px}
-.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.row select{width:auto;max-width:100%}
 .toc{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 0}.toc a{font-size:14px}
 footer.site{max-width:1100px;margin:auto;padding:24px 16px 120px;color:var(--muted);font-size:14px;border-top:1px solid var(--line)}
 nav.bottom{display:none}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.chip{display:inline-block;font-size:13px;line-height:1.3;padding:3px 9px;margin:2px 2px 2px 0;border-radius:999px;background:#eef2f6;color:var(--brand);text-decoration:none;border:1px solid #d5dde6}a.chip:hover{background:#e2e9f0}
 .kill{position:relative;flex:none}.kill summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:6px;min-height:44px;padding:0 12px;border-radius:8px;background:#b42318;color:#fff;font-weight:700;font-size:15px}
 .kill summary::-webkit-details-marker{display:none}.kill summary:focus-visible{outline:3px solid #fff;outline-offset:2px}
 .kill .menu{position:absolute;right:0;top:calc(100% + 8px);width:260px;background:#fff;color:var(--ink,#14202e);border:1px solid var(--line);border-radius:10px;padding:14px;box-shadow:0 8px 24px rgba(0,0,0,.18);z-index:9}
@@ -75,8 +78,8 @@ nav.bottom{display:none}
 @media print{header.top,nav.bottom,footer.site,.noprint{display:none!important}main{padding:0}body{background:#fff}.card{border:0;padding:0}}
 `;
 
-const NAV = [['/', 'Home', '⌂'], ['/upload', 'Hand in', '＋'], ['/events', 'Cases', '▤'], ['/actors', 'People', '◉'], ['/decisions', 'Decisions', '§'], ['/search', 'Search', '⌕'], ['/admin', 'Admin', '⚙']];
-const BOTTOM = NAV.filter(n => n[0] !== '/decisions' && n[0] !== '/admin');
+const NAV = [['/', 'Home', '⌂'], ['/upload', 'Hand in', '＋'], ['/cases', 'Cases', '▣'], ['/events', 'Events', '▤'], ['/actors', 'People', '◉'], ['/decisions', 'Decisions', '§'], ['/search', 'Search', '⌕'], ['/admin', 'Admin', '⚙']];
+const BOTTOM = NAV.filter(n => n[0] !== '/decisions' && n[0] !== '/admin' && n[0] !== '/actors');
 
 export function page(title: string, body: string, path = '/', org = 'Evidence Desk') {
   const cur = (href: string) => (href === '/' ? path === '/' : path.startsWith(href)) ? ' aria-current="page"' : '';
@@ -214,3 +217,5 @@ ${a.gaps?.length ? `<h3>To strengthen the legal case</h3><ol>${a.gaps.map((g: st
 export function findingsTable(findings: any[]) {
   return `<table><thead><tr><th>Instrument</th><th>Provision</th><th>Finding</th><th>Reasoning</th></tr></thead><tbody>${findings.map(f => `<tr><td>${h(f.instrument)}</td><td>${h(f.provision)}${f.topic ? `<br><span class="hint">${h(f.topic)}</span>` : ''}</td><td>${tag(f.finding, 'f-')}</td><td>${f.reasoning_quote ? `“${h(f.reasoning_quote)}”` : ''}${f.locator ? `<br><span class="hint">${h(f.locator)}</span>` : ''}</td></tr>`).join('')}</tbody></table>`;
 }
+
+export const chips = (items: { id: string; title: string }[], base: string) => items.map(i => `<a class="chip" href="${base}${i.id}">${h(i.title)}</a>`).join(' ');

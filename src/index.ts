@@ -6,9 +6,9 @@ import { handleApi } from './api';
 import { ensureMigrated, SCHEMA_VERSION } from './migrate';
 import { currentUser, type User } from './auth';
 import { adminPage, adminPost, loadExamples, wipePage } from './admin';
-import { page, h, badge, actLabel, who, quote, checksList, networkSvg, autoNarrative, savedNarrative, faviconSvg, legalSection, findingsTable } from './ui';
+import { page, h, badge, actLabel, who, quote, checksList, networkSvg, autoNarrative, savedNarrative, faviconSvg, legalSection, findingsTable, chips } from './ui';
 
-const VERSION = '0.2.3';
+const VERSION = '0.3.0';
 
 // Security headers on every response
 function secure(res: Response, isPublicAsset = false) {
@@ -83,10 +83,25 @@ export default {
         return req.method === 'POST' ? adminPost(req, env, u, p, org) : adminPage(env, u, org);
       }
       if (p === '/') return home(env, org, url.searchParams.get('msg'), u.admin);
-      if (p === '/upload') return req.method === 'POST' ? uploadPost(req, env, user) : uploadForm(org);
-      if (p === '/events') return eventsList(env, org);
+      if (p === '/upload') return req.method === 'POST' ? uploadPost(req, env, user) : uploadForm(org, undefined, await D.listCases(env), url.searchParams.get('case'));
+      if (p === '/events') return eventsList(env, org, url.searchParams.get('case'));
+      if (p === '/cases') {
+        if (req.method === 'POST') { const f = await req.formData(); const id = await D.createCase(env, String(f.get('title') || 'Untitled case').slice(0, 200), String(f.get('description') || '').slice(0, 2000), user); return Response.redirect(new URL(`/cases/${id}`, req.url).toString(), 303); }
+        return casesList(env, org);
+      }
       let m;
       if ((m = p.match(/^\/events\/([\w]+)$/))) return casePage(env, m[1], org, url.searchParams.get('msg'));
+      if ((m = p.match(/^\/events\/([\w]+)\/cases$/)) && req.method === 'POST') {
+        const f = await req.formData(); let cid = String(f.get('case_id') || '');
+        if (cid === '__new') cid = await D.createCase(env, String(f.get('new_case') || 'Untitled case').slice(0, 200), '', user);
+        if (cid) await D.setCaseEvent(env, cid, m[1], f.get('remove') !== '1', user);
+        return Response.redirect(new URL(String(f.get('back') || `/events/${m[1]}`), req.url).toString(), 303);
+      }
+      if ((m = p.match(/^\/cases\/([\w]+)$/))) return caseGroupPage(env, m[1], org, u.admin);
+      if ((m = p.match(/^\/cases\/([\w]+)\/delete$/)) && req.method === 'POST') {
+        if (!u.admin) return refuse('Administrators only', 'Only an administrator can delete a case.', 403);
+        await D.deleteCase(env, m[1], user); return Response.redirect(new URL('/cases', req.url).toString(), 303);
+      }
       if ((m = p.match(/^\/events\/([\w]+)\/(review|narrative|legal)$/)) && req.method === 'POST') return enqueue(req, env, { job: m[2], id: m[1], forum: String((await req.formData()).get('forum') || '') }, `/events/${m[1]}?msg=${m[2]}`);
       if ((m = p.match(/^\/queue\/([\w]+)\/code$/)) && req.method === 'POST') return enqueue(req, env, { job: 'code', id: m[1] }, '/?msg=code');
       if ((m = p.match(/^\/queue\/([\w]+)\/stop$/)) && req.method === 'POST') { await D.stopCoding(env, m[1], user); return Response.redirect(new URL('/?msg=stopped', req.url).toString(), 303); }
@@ -143,26 +158,62 @@ ${notice(msg)}<h1>${h(org)}</h1><p class="sub">Hand in testimonies and reports, 
 ${drafts.length ? drafts.map(b => `<div class="card"><div class="row"><strong><a href="/batches/${b.id}">${h(b.source_title)}</a></strong>${badge('draft')}</div><p class="hint">Coded by ${h(b.created_by)} via ${h(b.via)} · ${h(b.created_at)}</p></div>`).join('') : '<p class="hint">Nothing to review.</p>'}
 <h2>Handed in, waiting to be coded (${queue.length})</h2>
 ${queue.length ? `<table><thead><tr><th>Source</th><th>Handed in</th><th>Status</th></tr></thead><tbody>${queue.map(q => `<tr><td>${h(q.title)}${q.url ? `<br><a href="${h(q.url)}" rel="noopener">${h(q.url)}</a>` : ''}${q.file_key ? `<br><a href="/files/${encodeURIComponent(q.file_key)}">Uploaded file</a>` : ''}</td><td>${h(q.created_by)}<br><span class="hint">${h(q.created_at)}</span></td><td>${q.queue_status === 'coding' ? `<span class="badge b-draft">Claude is coding…</span><span class="hint" style="display:block;margin:4px 0">Long reports take 5 to 10 minutes. Reload to check.</span><form method="post" action="/queue/${q.id}/stop" style="display:inline"><button class="btn ghost">Stop</button></form>` : `${q.queue_status === 'stopped' ? '<span class="badge">stopped</span> ' : ''}${q.queue_status === 'failed' ? `<span class="badge b-rejected">failed</span> ${q.notes ? `<span class="hint" style="display:block;margin:4px 0">${h(String(q.notes).trim().split('\n').pop()!.replace(/^Coding failed: /, ''))}</span>` : ''}` : ''}<form method="post" action="/queue/${q.id}/code" style="display:inline"><button class="btn ghost">Code now</button></form>`}${admin ? delForm(q.id) : ''}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">Queue is empty. <a href="/upload">Hand in a source</a>.</p>'}
-<h2>Recent cases</h2>${eventsTable(events)}
+<h2>Recent events</h2>${eventsTable(events)}
 ${!events.length && admin ? `<form method="post" action="/admin/examples" class="card"><strong>Empty workspace.</strong> Load two public example cases to see how it works (Human Rights Watch on Goma, and an African Commission decision). <p><button class="btn">Load the examples</button></p></form>` : ''}`, '/', org);
 }
 
-function eventsTable(events: any[]) {
-  if (!events.length) return '<p class="hint">No cases yet.</p>';
-  return `<table><thead><tr><th>Case</th><th>When</th><th>Acts</th><th>Court readiness</th></tr></thead><tbody>${events.map(e =>
-    `<tr><td><a href="/events/${e.id}">${h(e.title)}</a>${e.place_name ? `<br><span class="hint">${h(e.place_name)}</span>` : ''} ${e.status === 'draft' ? badge('draft') : ''}</td><td>${h(e.date_text || e.date_start || '')}</td><td>${e.acts}</td><td>${e.readiness ? badge(e.readiness) : '<span class="hint">not reviewed</span>'}</td></tr>`).join('')}</tbody></table>`;
+function eventsTable(events: any[], opts: { removeFrom?: string } = {}) {
+  if (!events.length) return '<p class="hint">No events yet.</p>';
+  return `<table><thead><tr><th>Event</th><th>When</th><th>Acts</th><th>Sources</th><th>Cases</th><th>Court readiness</th>${opts.removeFrom ? '<th><span class="sr">Remove</span></th>' : ''}</tr></thead><tbody>${events.map(e =>
+    `<tr><td><a href="/events/${e.id}">${h(e.title)}</a>${e.place_name ? `<br><span class="hint">${h(e.place_name)}</span>` : ''} ${e.status === 'draft' ? badge('draft') : ''}</td><td>${h(e.date_text || e.date_start || '')}</td><td>${e.acts}</td>
+<td>${e.sources?.length ? `<span class="hint">${e.sources.length}:</span> ${e.sources.map((x: any) => h(x.title)).join('<br>')}` : '<span class="hint">none</span>'}</td>
+<td>${e.cases?.length ? chips(e.cases, '/cases/') : '<span class="hint">none</span>'}</td>
+<td>${e.readiness ? badge(e.readiness) : '<span class="hint">not reviewed</span>'}</td>${opts.removeFrom ? `<td><form method="post" action="/events/${e.id}/cases"><input type="hidden" name="case_id" value="${opts.removeFrom}"><input type="hidden" name="remove" value="1"><input type="hidden" name="back" value="/cases/${opts.removeFrom}"><button class="btn ghost" aria-label="Remove ${h(e.title)} from this case">Remove</button></form></td>` : ''}</tr>`).join('')}</tbody></table>`;
 }
 
-function uploadForm(org: string, done?: string) {
+const caseSelect = (cases: any[], selected?: string | null, none = 'No case') => `<select name="case_id" id="case_id" onchange="var n=document.getElementById('newcase');if(n)n.hidden=this.value!=='__new'"><option value="">${none}</option>${cases.map(c => `<option value="${c.id}"${c.id === selected ? ' selected' : ''}>${h(c.title)}</option>`).join('')}<option value="__new">New case…</option></select><div id="newcase" hidden><label for="new_case">Name of the new case</label><input id="new_case" name="new_case" placeholder="e.g. Goma, February 2025"></div>`;
+
+async function casesList(env: Env, org: string) {
+  const cases = await D.listCases(env);
+  return page('Cases', `<h1>Cases</h1><p class="sub">A case groups events: one investigation, dossier or litigation file. An event can sit in more than one case.</p>
+${cases.length ? `<table><thead><tr><th>Case</th><th>Events</th><th>Sources</th><th>Period</th></tr></thead><tbody>${cases.map(c => `<tr><td><a href="/cases/${c.id}">${h(c.title)}</a>${c.description ? `<br><span class="hint">${h(c.description)}</span>` : ''}</td><td>${c.events}</td><td>${c.sources}</td><td>${h([c.first_date, c.last_date].filter(Boolean).filter((v: string, i: number, a: string[]) => a.indexOf(v) === i).join(' to '))}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No cases yet.</p>'}
+<h2>New case</h2>
+<form class="card" method="post" action="/cases">
+ <label for="title">Name</label><input id="title" name="title" required placeholder="e.g. Goma, February 2025">
+ <label for="description">What it covers (optional)</label><input id="description" name="description" placeholder="e.g. M23 killings after the capture of Goma">
+ <p><button class="btn">Create the case</button></p>
+</form>`, '/cases', org);
+}
+
+async function caseGroupPage(env: Env, id: string, org: string, admin = false) {
+  const g = await D.getCase(env, id);
+  if (!g) return page('Not found', '<h1>Case not found</h1>', '/cases', org);
+  const { case: c, events, sources, people } = g as any;
+  const others = (await D.listEvents(env) as any[]).filter(e => !events.some((x: any) => x.id === e.id));
+  return page(c.title, `<p class="hint"><a href="/cases">Cases</a> / ${h(c.title)}</p>
+<h1>${h(c.title)}</h1>${c.description ? `<p class="sub">${h(c.description)}</p>` : ''}
+<div class="grid"><div class="stat"><b>${events.length}</b><span>Events</span></div><div class="stat"><b>${events.reduce((n: number, e: any) => n + e.acts, 0)}</b><span>Acts</span></div><div class="stat"><b>${people.length}</b><span>People and groups</span></div><div class="stat"><b>${sources.length}</b><span>Sources</span></div></div>
+<p class="row"><a class="btn" href="/upload?case=${c.id}">Hand in sources for this case</a><span class="hint">Claude links new testimonies to the events already here, so 5 accounts of one massacre stay one event.</span></p>
+<h2>Events</h2>${eventsTable(events, { removeFrom: c.id })}
+${others.length ? `<form method="post" action="/events/${others[0].id}/cases" class="row" onsubmit="this.action='/events/'+this.querySelector('[name=ev]').value+'/cases'" style="margin-top:12px"><input type="hidden" name="case_id" value="${c.id}"><input type="hidden" name="back" value="/cases/${c.id}"><label for="ev" style="margin:0">Add an event</label><select id="ev" name="ev" style="width:auto;max-width:100%">${others.map(e => `<option value="${e.id}">${h(e.title)}</option>`).join('')}</select><button class="btn ghost">Add</button></form>` : ''}
+<h2>Sources</h2>
+${sources.length ? `<table><thead><tr><th>Source</th><th>Type</th><th>Status</th></tr></thead><tbody>${sources.map((s: any) => `<tr><td>${h(s.title)}</td><td>${h(String(s.kind || '').replace(/_/g, ' '))}</td><td>${badge(s.queue_status || 'coded')}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No sources yet.</p>'}
+<h2>People and groups</h2>
+${people.length ? `<p>${people.map((p: any) => `<a class="chip" href="/actors/${p.id}">${h(p.name)} <span class="hint">(${h(String(p.roles).replace(/,/g, ', '))})</span></a>`).join(' ')}</p>` : '<p class="hint">None yet.</p>'}
+${admin ? `<details class="noprint" style="margin-top:28px"><summary class="hint">Delete this case</summary><form method="post" action="/cases/${c.id}/delete" style="margin-top:8px"><p class="hint">Removes the grouping only. The events, sources and records stay.</p><button class="btn bad">Delete the case</button></form></details>` : ''}`, '/cases', org);
+}
+
+function uploadForm(org: string, done?: string, cases: any[] = [], caseId?: string | null) {
   return page('Hand in a source', `
 <h1>Hand in a source</h1><p class="sub">A report, press release, written testimony, or the transcript of an oral testimony. It goes into the queue, and Claude codes it into events, acts and people for review.</p>
-${done ? `<div class="card" role="status" style="background:var(--accent-bg)"><strong>Received.</strong> It is in the queue as ${h(done)}.</div>` : ''}
+${done ? `<div class="card" role="status" style="background:var(--accent-bg)"><strong>Received.</strong> ${h(done)} <a href="/">See the queue</a>.</div>` : ''}
 <form class="card" method="post" enctype="multipart/form-data">
+ <label for="case_id">Case</label>${caseSelect(cases, caseId)}<p class="hint">Hand several testimonies about the same events in to one case: Claude adds each new account to the events already recorded there.</p>
  <label for="title">Title</label><input id="title" name="title" required placeholder="e.g. Testimony of a market trader, Goma">
  <label for="kind">Type</label><select id="kind" name="kind"><option value="report">Report or press release</option><option value="written_testimony">Written testimony</option><option value="oral_testimony">Oral testimony (transcript)</option><option value="document">Other document</option><option value="media">Photo or video</option></select>
  <label for="author_org">From</label><input id="author_org" name="author_org" placeholder="Organisation or person who produced it">
  <label for="url">Link</label><input id="url" name="url" type="url" placeholder="https://">
- <label for="file">File</label><input id="file" name="file" type="file" accept=".pdf,.doc,.docx,.txt,.jpg,.jpeg,.png,.mp3,.m4a,.mp4"><p class="hint">PDF, Word (.docx), text or image. PDFs up to ${MAX_PDF_MB} MB: for a bigger report, save only the pages you need. Audio is stored, but needs a transcript before coding.</p>
+ <label for="file">Files</label><input id="file" name="file" type="file" multiple accept=".pdf,.doc,.docx,.txt,.jpg,.jpeg,.png,.mp3,.m4a,.mp4"><p class="hint">Pick one or several files. Each one becomes its own source. PDF, Word (.docx), text or image. PDFs up to ${MAX_PDF_MB} MB: for a bigger report, save only the pages you need. Audio is stored, but needs a transcript before coding.</p>
  <label for="text">Or paste the text</label><textarea id="text" name="text"></textarea>
  <p class="hint">Testimonies can identify people at risk. Only hand in what your organisation is allowed to store here.</p>
  <p><button class="btn" type="submit">Hand in</button></p>
@@ -171,14 +222,24 @@ ${done ? `<div class="card" role="status" style="background:var(--accent-bg)"><s
 
 async function uploadPost(req: Request, env: Env, user: string) {
   const f = await req.formData();
-  const file = f.get('file') as File | null;
-  const r = await D.queueSource(env, { title: String(f.get('title') || 'Untitled'), kind: String(f.get('kind') || 'report'), author_org: String(f.get('author_org') || ''), url: String(f.get('url') || ''), text: String(f.get('text') || ''), file: file && typeof file !== 'string' ? file : undefined }, user);
-  if (env.ANTHROPIC_API_KEY && (env as any).AUTO_CODE === 'true') { await env.DB.prepare("UPDATE sources SET queue_status='coding' WHERE id=?").bind(r.source_id).run(); await env.JOBS!.send({ job: 'code', id: r.source_id }); }
-  return uploadForm(env.ORG_NAME || 'Evidence Desk', r.source_id);
+  let caseId = String(f.get('case_id') || '');
+  if (caseId === '__new') caseId = String(f.get('new_case') || '').trim() ? await D.createCase(env, String(f.get('new_case')).slice(0, 200), '', user) : '';
+  const files = (f.getAll('file') as any[]).filter(x => x && typeof x !== 'string' && x.size);
+  const base = { title: String(f.get('title') || 'Untitled'), kind: String(f.get('kind') || 'report'), author_org: String(f.get('author_org') || ''), case_id: caseId || null };
+  const ids: string[] = [];
+  if (files.length) for (const file of files) ids.push((await D.queueSource(env, { ...base, title: files.length > 1 ? `${base.title}: ${file.name}` : base.title, url: files.length === 1 ? String(f.get('url') || '') : '', text: files.length === 1 ? String(f.get('text') || '') : '', file }, user)).source_id);
+  else ids.push((await D.queueSource(env, { ...base, url: String(f.get('url') || ''), text: String(f.get('text') || '') }, user)).source_id);
+  if (env.ANTHROPIC_API_KEY && (env as any).AUTO_CODE === 'true') for (const id of ids) { await env.DB.prepare("UPDATE sources SET queue_status='coding' WHERE id=?").bind(id).run(); await env.JOBS!.send({ job: 'code', id }); }
+  const cases = await D.listCases(env);
+  return uploadForm(env.ORG_NAME || 'Evidence Desk', ids.length > 1 ? `${ids.length} sources are in the queue.` : 'It is in the queue.', cases, caseId || null);
 }
 
-async function eventsList(env: Env, org: string) {
-  return page('Cases', `<h1>Cases</h1><p class="sub">Each case is an event grouping acts.</p>${eventsTable(await D.listEvents(env) as any[])}`, '/events', org);
+async function eventsList(env: Env, org: string, caseId?: string | null) {
+  const cases = await D.listCases(env);
+  const cur = cases.find(c => c.id === caseId);
+  return page('Events', `<h1>Events</h1><p class="sub">An event is one incident: what happened, when and where. Its acts say who did what to whom. Group events into <a href="/cases">cases</a>.</p>
+${cases.length ? `<form method="get" class="row noprint" style="margin:0 0 14px"><label for="fcase" style="margin:0">Case</label><select id="fcase" name="case" style="width:auto" onchange="this.form.submit()"><option value="">All events</option>${cases.map(c => `<option value="${c.id}"${c.id === caseId ? ' selected' : ''}>${h(c.title)}</option>`).join('')}</select><noscript><button class="btn ghost">Show</button></noscript>${cur ? `<a href="/cases/${cur.id}">Open the case</a>` : ''}</form>` : ''}
+${eventsTable(await D.listEvents(env, caseId) as any[])}`, '/events', org);
 }
 
 function actBlock(a: any) {
@@ -193,13 +254,20 @@ async function casePage(env: Env, id: string, org: string, msg?: string | null) 
   if (!cf) return page('Not found', '<h1>Case not found</h1>', '/events', org);
   const { event: e, acts, checks, latest_review: r, responses } = cf as any;
   const narrative = await D.latestNarrative(env, id);
+  const srcs = await D.eventSources(env, id);
+  const allCases = await D.listCases(env);
+  const inCases = (await env.DB.prepare('SELECT c.id, c.title FROM case_events ce JOIN cases c ON c.id=ce.case_id WHERE ce.event_id=?').bind(id).all()).results as any[];
   const legal = await D.latestLegalAnalysis(env, id);
   const high = checks.filter((c: any) => c.level === 'high').length, med = checks.filter((c: any) => c.level === 'medium').length;
   return page(e.title, `
-${notice(msg)}<p class="hint noprint"><a href="/events">Cases</a> / ${h(e.title)}</p>
+${notice(msg)}<p class="hint noprint"><a href="/events">Events</a> / ${h(e.title)}</p>
 <h1>${h(e.title)}</h1>
 <div class="row">${e.date_text ? `<span>${h(e.date_text)}</span>` : ''}${e.place_name ? `<span class="hint">${h(e.place_name)}</span>` : ''}${badge(e.status)}${r ? badge(r.readiness) : ''}</div>
 ${e.summary ? `<p>${h(e.summary)}</p>` : ''}
+<div class="card" style="margin:12px 0"><p style="margin:0 0 6px"><strong>Sources (${srcs.length})</strong> ${srcs.length ? srcs.map((x: any) => `<span class="chip">${h(x.title)}${x.author_org ? ` · ${h(x.author_org)}` : ''}</span>`).join(' ') : '<span class="hint">none</span>'}</p>
+<p style="margin:0" class="row"><strong>Cases</strong> ${inCases.length ? chips(inCases, '/cases/') : '<span class="hint">not in a case yet</span>'}</p>
+<form method="post" action="/events/${e.id}/cases" class="row noprint" style="margin-top:8px"><label for="case_id" style="margin:0">Add to a case</label>${caseSelect(allCases.filter((c: any) => !inCases.some((x: any) => x.id === c.id)), null, 'Choose…')}<button class="btn ghost">Add</button></form>
+<p class="hint noprint" style="margin:8px 0 0">More testimonies about this event? <a href="/upload${inCases[0] ? `?case=${inCases[0].id}` : ''}">Hand them in</a>${inCases[0] ? ' for this case, and Claude adds them to this event.' : ' after adding the event to a case, and Claude adds them to it.'}</p></div>
 <nav class="toc noprint" aria-label="On this page"><a href="#story">Narrative</a> · <a href="#map">Who did what to whom</a> · <a href="#timeline">Timeline</a> · <a href="#legal">Legal analysis</a> · <a href="#gaps">What is missing</a> · <a href="#acts">Acts and evidence</a> · <a href="javascript:print()">Print or save as PDF</a></nav>
 
 <h2 id="story">Narrative</h2>

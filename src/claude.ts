@@ -118,9 +118,21 @@ export async function codeSource(env: ClaudeEnv, sourceId: string) {
     throw new PermanentError(e.message);
   }
   if (text) content.push({ type: 'text', text: `SOURCE TEXT:\n\n${text}` });
+  let caseNote = '';
+  if (s.case_id) {
+    const c = await env.DB.prepare('SELECT title FROM cases WHERE id=?').bind(s.case_id).first<any>();
+    const evs = (await env.DB.prepare(`SELECT e.id, e.title, e.date_text, p.name AS place, substr(e.summary,1,300) AS summary FROM events e
+      JOIN case_events ce ON ce.event_id=e.id LEFT JOIN places p ON p.id=e.place_id WHERE ce.case_id=? ORDER BY e.date_start LIMIT 80`).bind(s.case_id).all<any>()).results;
+    if (c && evs.length) {
+      const acts = (await env.DB.prepare(`SELECT a.id, a.event_id, a.act_type, a.date_text, substr(a.description,1,200) AS description,
+        (SELECT group_concat(ac.name || ' (' || p.role || ')', '; ') FROM participations p JOIN actors ac ON ac.id=p.actor_id WHERE p.act_id=a.id) AS who
+        FROM acts a WHERE a.event_id IN (SELECT event_id FROM case_events WHERE case_id=?) LIMIT 300`).bind(s.case_id).all<any>()).results;
+      caseNote = `\n\nTHIS SOURCE WAS HANDED IN FOR THE CASE "${c.title}". Events already recorded in it, with their acts:\n${JSON.stringify(evs.map((e: any) => ({ ...e, acts: acts.filter((a: any) => a.event_id === e.id).map(({ event_id, ...a }: any) => a) })))}\n\nWhen this source describes one of these events, add an event entry with existing_id set to its id (give it a ref, so acts can point to it) instead of creating a new event. When it describes an act already recorded (same kind of act, same victims, same time and place), set existing_id on the act: then add only new participants and the evidence from this source, and leave other fields as they are. Create new events and acts only for what is new. Flag any place where this source contradicts what is recorded.`;
+    }
+  }
   const vocab = await D.getVocab(env);
   const known = (await env.DB.prepare("SELECT id, kind, name FROM actors WHERE status != 'rejected' ORDER BY name LIMIT 500").all()).results;
-  content.push({ type: 'text', text: `Source title: ${s.title}\nType: ${s.kind}\nFrom: ${s.author_org || 'unknown'}\nLink: ${s.url || 'none'}\n\nVOCABULARY (use only these act types and roles):\n${JSON.stringify(vocab)}\n\nKNOWN ACTORS (use existing_id when clearly the same):\n${JSON.stringify(known)}\n\nCode this source now with one ingest_batch call. Set source.existing_id to "${sourceId}". Do not include source.text.` });
+  content.push({ type: 'text', text: `Source title: ${s.title}\nType: ${s.kind}\nFrom: ${s.author_org || 'unknown'}\nLink: ${s.url || 'none'}\n\nVOCABULARY (use only these act types and roles):\n${JSON.stringify(vocab)}\n\nKNOWN ACTORS (use existing_id when clearly the same):\n${JSON.stringify(known)}${caseNote}\n\nCode this source now with one ingest_batch call. Set source.existing_id to "${sourceId}". Do not include source.text.` });
   try {
     const { input, usage } = await callClaude(env, CODING_RULES, content, 'ingest_batch', 64000);
     const now = await env.DB.prepare('SELECT queue_status FROM sources WHERE id=?').bind(sourceId).first<any>();
