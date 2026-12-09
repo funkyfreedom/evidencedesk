@@ -34,7 +34,7 @@ Then follow [INSTALL.md](INSTALL.md). It is written for people who are not devel
 
 ## Licence
 
-To be decided before the first public release.
+Free and open source under the [MIT licence](LICENSE).
 
 ## Status
 
