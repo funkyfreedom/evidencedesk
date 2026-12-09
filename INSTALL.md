@@ -44,7 +44,7 @@ In **Workers & Pages → evidencedesk → Settings → Variables and Secrets**, 
 | `AI_MODEL` | Text | the model name your provider gives you (optional for `anthropic`) |
 | `AI_API_KEY` | **Secret** | your AI provider's API key |
 
-Optional: `AI_BASE_URL` (needed for `custom`), `AI_MAX_TOKENS`, `AUTO_CODE` (`true` to code every hand-in as soon as it arrives; by default a person presses "Code it").
+Optional: `AI_BASE_URL` (needed for `custom`), `AI_MAX_TOKENS`, `AUTO_CODE` (`true` to code every hand-in as soon as it arrives; by default a person presses "Code it"). `SECOND_REVIEWER` (`true` switches on the two-person rule: the person who handed a source in can't approve its draft, so a second administrator has to).
 
 ## Choosing an AI
 

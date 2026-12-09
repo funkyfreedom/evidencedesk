@@ -10,12 +10,45 @@ export interface Env {
   ADMIN_EMAILS?: string;
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
+  SECOND_REVIEWER?: string;     // "true": the person who handed a source in can't approve its draft
 }
 
 export const newId = (prefix: string) => `${prefix}_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
 
 const norm = (s: string) =>
-  (s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+  (s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^\p{L}\p{N} ]/gu, ' ').replace(/\s+/g, ' ').trim();
+// Text read out of a PDF breaks lines, hyphenates and spaces words in its own way, so quotes are compared on letters and digits only.
+const loose = (s: string) => (s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^\p{L}\p{N}]/gu, '');
+// The text a quote can be checked against: the stored text, or the text read out of the PDF.
+export async function sourceTextFor(env: Env, s: any): Promise<{ text: string; pdf: boolean }> {
+  if (s?.text) return { text: String(s.text), pdf: false };
+  if (s?.text_key && String(s.text_key).startsWith('text/')) { const o = await env.FILES.get(s.text_key); if (o) return { text: await o.text(), pdf: true }; }
+  return { text: '', pdf: false };
+}
+// 1 found word for word, 0 not found, null can't be checked (no text, or too short to mean anything)
+export function quoteChecker(text: string, pdf: boolean) {
+  const n = norm(text), l = pdf ? loose(text) : '';
+  return (q: string): number | null => {
+    const nq = norm(q || '');
+    if (!n || nq.length < 8) return null;
+    if (n.includes(nq)) return 1;
+    return pdf && l.includes(loose(q)) ? 1 : 0;
+  };
+}
+// Check every quote of a source again, for example once the text of its PDF has been read.
+export async function recheckQuotes(env: Env, sourceId: string, who: string) {
+  const s = await env.DB.prepare('SELECT id, text, text_key FROM sources WHERE id=?').bind(sourceId).first<any>();
+  if (!s) return null;
+  const { text, pdf } = await sourceTextFor(env, s);
+  if (!text) return { checked: 0, found: 0, missing: 0 };
+  const check = quoteChecker(text, pdf);
+  const rows = (await env.DB.prepare('SELECT id, quote FROM evidence WHERE source_id=?').bind(sourceId).all<any>()).results;
+  let found = 0, missing = 0; const st: D1PreparedStatement[] = [];
+  for (const r of rows) { const v = check(r.quote); if (v === 1) found++; else if (v === 0) missing++; st.push(env.DB.prepare('UPDATE evidence SET verified=? WHERE id=?').bind(v, r.id)); }
+  st.push(env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind(who, 'web', 'recheck_quotes', 'source', sourceId, `${rows.length} quotes: ${found} match the source, ${missing} not found`));
+  for (let i = 0; i < st.length; i += 50) await env.DB.batch(st.slice(i, i + 50));
+  return { checked: rows.length, found, missing };
+}
 
 // ---------- vocabulary ----------
 export async function getVocab(env: Env) {
@@ -86,10 +119,11 @@ export async function ingestBatch(env: Env, input: IngestInput, who: string, via
   // source
   let sourceId = input.source.existing_id;
   let sourceText = input.source.text || '';
+  let fromPdf = false;
   if (sourceId) {
-    const s = await db.prepare('SELECT text FROM sources WHERE id = ?').bind(sourceId).first<any>();
+    const s = await db.prepare('SELECT text, text_key FROM sources WHERE id = ?').bind(sourceId).first<any>();
     if (!s) throw new Error(`Source ${sourceId} not found`);
-    sourceText = sourceText || s.text || '';
+    if (!sourceText) { const t = await sourceTextFor(env, s); sourceText = t.text; fromPdf = t.pdf; }
   } else {
     sourceId = newId('src');
     const s = input.source;
@@ -98,11 +132,12 @@ export async function ingestBatch(env: Env, input: IngestInput, who: string, via
     stmts.push(db.prepare('INSERT INTO search_index (entity,id,title,body) VALUES (?,?,?,?)').bind('source', sourceId, s.title, [s.author_org, s.notes, (s.text || '').slice(0, 20000)].filter(Boolean).join(' ')));
   }
 
-  const normText = norm(sourceText);
+  const checker = quoteChecker(sourceText, fromPdf);
   let unchecked = 0;
   const checkQuote = (q: string, where: string): number | null => {
-    if (!sourceText) { unchecked++; return null; }
-    if (normText.includes(norm(q || ''))) return 1;
+    const v = checker(q);
+    if (v === null) { unchecked++; return null; }
+    if (v === 1) return 1;
     warnings.push(`Quote not found word for word in the source (${where}): "${String(q).slice(0, 80)}…"`);
     return 0;
   };
@@ -211,7 +246,7 @@ export async function ingestBatch(env: Env, input: IngestInput, who: string, via
     decisionId = d.id; stmts.push(...d.st);
     for (const f of input.decision.findings || []) if (f.reasoning_quote) checkQuote(f.reasoning_quote, `finding ${f.provision}`);
   }
-  if (unchecked) warnings.push(`${unchecked} quote${unchecked > 1 ? 's' : ''} could not be checked automatically, because the text of this source is not stored (a PDF or image read directly by the AI). Check them against the original.`);
+  if (unchecked) warnings.push(`${unchecked} quote${unchecked > 1 ? 's' : ''} could not be checked automatically, because this source has no readable text (a scanned PDF or an image) or the quote is too short. Check them against the original.`);
   all.push(...warnings);
   stmts.push(db.prepare('UPDATE batches SET flags = ? WHERE id = ?').bind(JSON.stringify(all), batchId));
   stmts.push(db.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)')
@@ -252,7 +287,15 @@ export async function getBatch(env: Env, id: string) {
   return { batch: { ...batch, flags: JSON.parse(batch.flags || '[]') }, events: files, actors };
 }
 
+// Two-person rule (optional): the person who handed a source in can't approve what was coded from it.
+export async function ownHandIn(env: Env, batchId: string, who: string) {
+  if (env.SECOND_REVIEWER !== 'true') return false;
+  const r = await env.DB.prepare('SELECT s.created_by FROM batches b JOIN sources s ON s.id=b.source_id WHERE b.id=?').bind(batchId).first<any>();
+  return !!r && String(r.created_by || '').toLowerCase() === String(who || '').toLowerCase();
+}
+const TWO_PERSON = 'You handed this source in, and your organisation asks for a second person to approve it. Ask a colleague who is an administrator to review this draft.';
 export async function decideBatch(env: Env, id: string, decision: 'approve' | 'reject', who: string, via: string) {
+  if (decision === 'approve' && await ownHandIn(env, id, who)) throw new Error(TWO_PERSON);
   const status = decision === 'approve' ? 'approved' : 'rejected';
   const tables = ['events', 'acts', 'actors', 'places', 'decisions'];
   await env.DB.batch([
@@ -265,7 +308,7 @@ export async function decideBatch(env: Env, id: string, decision: 'approve' | 'r
 
 // Records that are out of the record: rejected with their batch, dropped at review, or withdrawn later.
 // They stay in the database as history, but no map, timeline, check or analysis uses them.
-export const OUT = "('rejected','dropped','withdrawn')";
+export const OUT = "('rejected','dropped','withdrawn','merged')";
 // The record: only approved items count, and only what an approved batch contributed to them.
 // Drafts are visible on their review page and nowhere else.
 const LIVE_B = "(SELECT id FROM batches WHERE status='approved')";
@@ -474,7 +517,55 @@ export async function whoDidWhat(env: Env, actorId: string) {
      LEFT JOIN places pl ON pl.id=a.place_id LEFT JOIN vocab v ON v.kind='act_type' AND v.code=a.act_type
      WHERE pa.actor_id=? AND a.status='approved' AND e.status='approved' AND ${liveRow('pa')} ORDER BY a.date_start`
   ).bind(actorId).all();
-  return { actor, acts: results };
+  const mergedIn = (await env.DB.prepare(`SELECT id, ${NAME('actors')} AS name FROM actors WHERE merged_into=? AND status='merged'`).bind(actorId).all<any>()).results;
+  return { actor, acts: results, mergedIn };
+}
+
+// ---------- merging duplicate people and groups ----------
+// Two entries for the same person or group become one. Nothing is erased: the duplicate stays as history,
+// its name is kept as "also recorded as", every role it had moves across, and the merge can be undone.
+const STALE_FOR_ACTOR = (env: Env, actorId: string) => {
+  const ev = '(SELECT a.event_id FROM participations p JOIN acts a ON a.id=p.act_id WHERE p.actor_id=?1)';
+  return [
+    env.DB.prepare(`UPDATE narratives SET stale=1 WHERE event_id IN ${ev}`).bind(actorId),
+    env.DB.prepare(`UPDATE legal_analyses SET stale=1 WHERE event_id IN ${ev}`).bind(actorId),
+    env.DB.prepare(`UPDATE case_narratives SET stale=1 WHERE case_id IN (SELECT case_id FROM case_events WHERE event_id IN ${ev})`).bind(actorId),
+    env.DB.prepare(`UPDATE case_legal_analyses SET stale=1 WHERE case_id IN (SELECT case_id FROM case_events WHERE event_id IN ${ev})`).bind(actorId),
+  ];
+};
+const aliasList = (a: any): string[] => { try { const v = JSON.parse(a?.aliases || '[]'); return Array.isArray(v) ? v.map(String) : []; } catch { return []; } };
+export async function mergeActors(env: Env, fromId: string, intoId: string, note: string, who: string) {
+  if (!fromId || !intoId || fromId === intoId) throw new Error('Choose a different entry to merge into.');
+  if (!String(note || '').trim()) throw new Error('Say in a few words how you know these are the same person or group.');
+  const a = await env.DB.prepare("SELECT * FROM actors WHERE id=? AND status='approved'").bind(fromId).first<any>();
+  const b = await env.DB.prepare("SELECT * FROM actors WHERE id=? AND status='approved'").bind(intoId).first<any>();
+  if (!a || !b) throw new Error('Both entries must be approved records.');
+  const hidden = a.sensitive && a.pseudonym; // a protected name never becomes a visible alias
+  const aliases = [...new Set([...aliasList(b), hidden ? a.pseudonym : a.name, ...aliasList(a)])].filter(x => x && x !== b.name && x !== b.pseudonym);
+  await env.DB.batch([
+    ...STALE_FOR_ACTOR(env, fromId),
+    env.DB.prepare('UPDATE participations SET merged_from=coalesce(merged_from, actor_id), actor_id=?1 WHERE actor_id=?2').bind(intoId, fromId),
+    env.DB.prepare('UPDATE responses SET merged_from=coalesce(merged_from, actor_id), actor_id=?1 WHERE actor_id=?2').bind(intoId, fromId),
+    env.DB.prepare("UPDATE actors SET status='merged', merged_into=? WHERE id=?").bind(intoId, fromId),
+    env.DB.prepare('UPDATE actors SET aliases=?, sensitive=max(sensitive, ?), pseudonym=coalesce(nullif(pseudonym,\'\'), ?) WHERE id=?').bind(JSON.stringify(aliases), a.sensitive ? 1 : 0, hidden ? a.pseudonym : null, intoId),
+    env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind(who, 'web', 'merge', 'actor', intoId, `${hidden ? a.pseudonym : a.name} (${fromId}) merged into ${b.sensitive && b.pseudonym ? b.pseudonym : b.name}. Reason: ${String(note).slice(0, 500)}`),
+  ]);
+  return { into: intoId };
+}
+export async function unmergeActor(env: Env, fromId: string, who: string) {
+  const a = await env.DB.prepare("SELECT * FROM actors WHERE id=? AND status='merged'").bind(fromId).first<any>();
+  if (!a) return null;
+  const b = await env.DB.prepare('SELECT * FROM actors WHERE id=?').bind(a.merged_into).first<any>();
+  const gone = new Set([a.name, a.pseudonym, ...aliasList(a)]);
+  await env.DB.batch([
+    env.DB.prepare('UPDATE participations SET actor_id=merged_from, merged_from=NULL WHERE merged_from=?').bind(fromId),
+    env.DB.prepare('UPDATE responses SET actor_id=merged_from, merged_from=NULL WHERE merged_from=?').bind(fromId),
+    env.DB.prepare("UPDATE actors SET status='approved', merged_into=NULL WHERE id=?").bind(fromId),
+    ...(b ? [env.DB.prepare('UPDATE actors SET aliases=? WHERE id=?').bind(JSON.stringify(aliasList(b).filter(x => !gone.has(x))), b.id)] : []),
+    ...STALE_FOR_ACTOR(env, fromId),
+    env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind(who, 'web', 'unmerge', 'actor', fromId, `Separated again from ${a.merged_into}`),
+  ]);
+  return { id: fromId };
 }
 
 export async function stats(env: Env) {
@@ -714,6 +805,7 @@ export async function closeCaseSuggestion(env: Env, id: string, status: 'applied
 // ---------- review item by item, and withdrawal ----------
 // Approve a draft keeping only the ticked events and acts; the rest is dropped, with the reason, and kept as history.
 export async function decideBatchItems(env: Env, batchId: string, keepEvents: string[], keepActs: string[], note: string, who: string) {
+  if (await ownHandIn(env, batchId, who)) throw new Error(TWO_PERSON);
   const b: any = await getBatch(env, batchId);
   if (!b || b.batch.status !== 'draft') return null;
   const stmts: D1PreparedStatement[] = [];
@@ -782,7 +874,7 @@ export async function auditLog(env: Env, limit = 300) {
 }
 // Recompute a stored file's fingerprint and compare it with the one taken at hand-in
 export async function checkIntegrity(env: Env, sourceId: string) {
-  const s = await env.DB.prepare('SELECT id, title, file_key, text, sha256, bytes, created_by, created_at FROM sources WHERE id=?').bind(sourceId).first<any>();
+  const s = await env.DB.prepare('SELECT id, title, file_key, content_type, text, text_key, sha256, bytes, created_by, created_at, consent, provenance, (SELECT count(*) FROM evidence WHERE source_id=sources.id) AS quotes, (SELECT count(*) FROM evidence WHERE source_id=sources.id AND verified=1) AS q_ok, (SELECT count(*) FROM evidence WHERE source_id=sources.id AND verified=0) AS q_bad FROM sources WHERE id=?').bind(sourceId).first<any>();
   if (!s) return null;
   let now: string | null = null;
   if (s.file_key) { const o = await env.FILES.get(s.file_key); now = o ? await sha256hex(await o.arrayBuffer()) : null; }

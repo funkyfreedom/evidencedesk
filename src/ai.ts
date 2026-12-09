@@ -143,6 +143,44 @@ const htmlToText = (html: string) => html
   .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&#39;|&rsquo;/g, '’').replace(/&quot;/g, '"')
   .replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n\n').trim();
 
+// Read the text out of a PDF and keep it in file storage, so every quote can be checked against it word for word.
+// A scanned PDF has no text layer: then nothing is stored and its quotes stay "not checked automatically".
+// text_key: 'trying' while reading (if the worker dies on a huge file, the next run skips it), 'none' when there is no text.
+export async function storePdfText(env: AIEnv, s: any): Promise<boolean> {
+  if (!s?.file_key || s.text) return false;
+  if (String(s.text_key || '').startsWith('text/')) return true;
+  if (s.text_key === 'trying' || s.text_key === 'none') { if (s.text_key === 'trying') await env.DB.prepare("UPDATE sources SET text_key='none' WHERE id=?").bind(s.id).run(); return false; }
+  await env.DB.prepare("UPDATE sources SET text_key='trying' WHERE id=?").bind(s.id).run();
+  try {
+    const obj = await env.FILES.get(s.file_key);
+    if (!obj) throw new Error('file missing');
+    const { getDocumentProxy, extractText } = await import('unpdf');
+    const pdf = await getDocumentProxy(new Uint8Array(await obj.arrayBuffer()));
+    const { text } = await extractText(pdf, { mergePages: false });
+    const pages = (Array.isArray(text) ? text : [String(text || '')]).map(t => String(t || '').trim());
+    await (pdf as any).destroy?.();
+    if (pages.join('').replace(/\s/g, '').length < 200) { await env.DB.prepare("UPDATE sources SET text_key='none' WHERE id=?").bind(s.id).run(); return false; }
+    const key = `text/${s.id}.txt`;
+    await env.FILES.put(key, pages.join('\n\f\n'), { httpMetadata: { contentType: 'text/plain; charset=utf-8' } });
+    await env.DB.prepare('UPDATE sources SET text_key=? WHERE id=?').bind(key, s.id).run();
+    return true;
+  } catch (e: any) {
+    console.error(`PDF text for ${s.id}: ${e?.message}`);
+    await env.DB.prepare("UPDATE sources SET text_key='none' WHERE id=?").bind(s.id).run();
+    return false;
+  }
+}
+// Check a source's quotes again, reading its PDF text first when that hasn't been done.
+export async function recheckSource(env: AIEnv, sourceId: string, who = 'system') {
+  const s = await env.DB.prepare('SELECT id, text, text_key, file_key, content_type FROM sources WHERE id=?').bind(sourceId).first<any>();
+  if (!s) return null;
+  if (!s.text && s.file_key && (s.content_type === 'application/pdf' || String(s.file_key).toLowerCase().endsWith('.pdf'))) {
+    if (s.text_key === 'none') await env.DB.prepare('UPDATE sources SET text_key=NULL WHERE id=?').bind(s.id).run(), s.text_key = null; // asked by a person: try once more
+    await storePdfText(env, s);
+  }
+  return D.recheckQuotes(env, sourceId, who);
+}
+
 // 1. Auto-code a queued source into a draft batch
 export async function codeSource(env: AIEnv, sourceId: string) {
   const s = await env.DB.prepare('SELECT * FROM sources WHERE id=?').bind(sourceId).first<any>();
@@ -162,6 +200,7 @@ export async function codeSource(env: AIEnv, sourceId: string) {
         // AI APIs take requests of about 32 MB at most, and base64 adds a third. Big files would also
         // run the worker out of memory, so stop here with a clear message instead.
         if (mb > MAX_PDF_MB) throw new Error(`This PDF is ${mb.toFixed(0)} MB. the AI can read PDFs up to about ${MAX_PDF_MB} MB. Split it, or save only the pages you need (Print, then Save as PDF), and hand that in.`);
+        await storePdfText(env, s); // for the quote check; the AI still reads the PDF itself, with its layout
         const buf = new Uint8Array(await (await env.FILES.get(s.file_key))!.arrayBuffer());
         content.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: b64(buf) } });
       } else if (name.endsWith('.docx') || ct.includes('wordprocessingml')) {
@@ -218,7 +257,7 @@ export async function codeSource(env: AIEnv, sourceId: string) {
   }
   const recodeNote = s.recode_note ? `\n\nA REVIEWER READ AN EARLIER CODING OF THIS SOURCE AND ASKS FOR THIS CORRECTION:\n"${s.recode_note}"\nApply it only as far as the source text supports it. Every fact must still come from this source, with exact quotes. If the source doesn't support the correction, code what the source says and explain in a flag starting "Reviewer note not supported:".` : '';
   const vocab = await D.getVocab(env);
-  const known = (await env.DB.prepare("SELECT id, kind, name FROM actors WHERE status != 'rejected' ORDER BY name LIMIT 500").all()).results;
+  const known = (await env.DB.prepare("SELECT id, kind, name, aliases AS also_recorded_as FROM actors WHERE status NOT IN ('rejected','merged') ORDER BY name LIMIT 500").all()).results;
   content.push({ type: 'text', text: `Source title: ${s.title}\nType: ${s.kind}\nFrom: ${s.author_org || 'unknown'}\nLink: ${s.url || 'none'}\n\nVOCABULARY (use only these act types and roles):\n${JSON.stringify(vocab)}\n\nKNOWN ACTORS (use existing_id when clearly the same):\n${JSON.stringify(known)}${caseNote}${recodeNote}\n\nCode this source now with one ingest_batch call. Set source.existing_id to "${sourceId}". Do not include source.text.` });
   try {
     const { input, usage } = await callAI(env, CODING_RULES, content, 'ingest_batch', 64000);

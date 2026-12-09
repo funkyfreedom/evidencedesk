@@ -2,7 +2,7 @@ import type { AIEnv as Env } from './ai';
 import { aiConfig } from './ai';
 import type { User } from './auth';
 import { createKey } from './api';
-import { auditLog } from './db';
+import { auditLog, createCase } from './db';
 import { page, h } from './ui';
 import EXAMPLES from '../examples/public-examples.json';
 
@@ -15,6 +15,17 @@ export async function loadExamples(env: Env, who: string, approve = false) {
   for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
   // In the public demo nobody can review, so the examples arrive approved. In a workspace they arrive as drafts to review.
   if (approve) await env.DB.batch([...['events', 'acts', 'actors', 'places', 'decisions'].map(t => env.DB.prepare(`UPDATE ${t} SET status='approved' WHERE status='draft'`)), env.DB.prepare("UPDATE batches SET status='approved', reviewed_by='demo-setup', reviewed_at=datetime('now') WHERE status='draft'")]);
+  // Put the example events in two cases, so the case page (map, timeline, gaps, export) has something to show
+  for (const [src, title, desc, period] of [
+    ['src_648c4cc291', 'Goma, February 2025 (example)', 'Killings of civilians in Goma after M23 took the city, coded from a public Human Rights Watch release.', 'February 2025'],
+    ['src_b8e0f58fea', 'Eastern DR Congo, 1998 to 1999 (example)', 'Facts found by the African Commission in Communication 227/99, DR Congo v Burundi, Rwanda and Uganda.', '1998 to 1999'],
+  ]) {
+    const caseId = await createCase(env, title, desc, who, { country: 'DR Congo', period });
+    await env.DB.batch([
+      env.DB.prepare('INSERT OR IGNORE INTO case_events (case_id, event_id) SELECT ?, e.id FROM events e JOIN batches b ON b.id=e.batch_id WHERE b.source_id=?').bind(caseId, src),
+      env.DB.prepare('UPDATE sources SET case_id=? WHERE id=?').bind(caseId, src),
+    ]);
+  }
   await env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id) VALUES (?,?,?,?,?)').bind(who, 'web', 'load_examples', 'examples', 'public').run();
   return true;
 }
@@ -43,6 +54,7 @@ ${newKey ? `<div class="card" role="status" style="background:var(--accent-bg)">
 <tr><td>AI model (AI_MODEL)</td><td>${h(aiConfig(env).model || 'not set')}</td></tr>
 <tr><td>AI address</td><td>${h(aiConfig(env).url || 'not set')}</td></tr>
 <tr><td>AI key (secret AI_API_KEY)</td><td>${set(env.AI_API_KEY || env.ANTHROPIC_API_KEY)}</td></tr>
+<tr><td>Two-person rule: the person who hands a source in can't approve its draft (SECOND_REVIEWER)</td><td>${env.SECOND_REVIEWER === 'true' ? 'on' : 'off: set it to “true” to switch it on'}</td></tr>
 <tr><td>Send new sources to the AI as soon as they are handed in (AUTO_CODE)</td><td>${env.AUTO_CODE === 'true' ? 'on' : 'off: someone clicks “Code now”'}</td></tr>
 </tbody></table>
 

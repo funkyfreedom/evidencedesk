@@ -89,10 +89,13 @@ nav.bottom{display:none}
 const NAV = [['/', 'Home', '⌂'], ['/cases', 'Cases', '▣'], ['/upload', 'Hand in', '＋'], ['/events', 'Events', '▤'], ['/actors', 'People', '◉'], ['/decisions', 'Decisions', '§'], ['/search', 'Search', '⌕'], ['/admin', 'Admin', '⚙']];
 const BOTTOM = NAV.filter(n => n[0] !== '/decisions' && n[0] !== '/admin' && n[0] !== '/actors');
 
+// The public demo: read-only, example data, no kill switch.
+let DEMO = false;
+export const setDemo = (v: boolean) => { DEMO = v; };
 export function page(title: string, body: string, path = '/', org = 'Evidence Desk') {
   const cur = (href: string) => (href === '/' ? path === '/' : path.startsWith(href)) ? ' aria-current="page"' : '';
-  const links = NAV.map(([href, label]) => `<a href="${href}"${cur(href)}>${label}</a>`).join('');
-  const bottom = BOTTOM.map(([href, label, icon]) => `<a href="${href}"${cur(href)}><span aria-hidden="true">${icon}</span>${label}</a>`).join('');
+  const links = NAV.filter(n => !DEMO || (n[0] !== '/admin' && n[0] !== '/upload')).map(([href, label]) => `<a href="${href}"${cur(href)}>${label}</a>`).join('');
+  const bottom = BOTTOM.filter(n => !DEMO || n[0] !== '/upload').map(([href, label, icon]) => `<a href="${href}"${cur(href)}><span aria-hidden="true">${icon}</span>${label}</a>`).join('');
   return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>${h(title)} · ${h(org)}</title>
@@ -106,9 +109,9 @@ export function page(title: string, body: string, path = '/', org = 'Evidence De
 <header class="top"><div class="in"><a class="logo" href="/"><img src="/favicon.svg" alt="" width="28" height="28">${h(org)}</a>
 <button class="burger" aria-label="Menu" aria-expanded="false" aria-controls="mainnav" onclick="const n=document.getElementById('mainnav');const o=n.classList.toggle('open');this.setAttribute('aria-expanded',o)">☰</button>
 <nav class="main" id="mainnav" aria-label="Main">${links}</nav>
-<details class="kill"><summary aria-label="Kill switch"><span aria-hidden="true">⏻</span><span class="kl">Kill switch</span></summary><div class="menu"><p>Deletes every record and file in this workspace.</p><a class="btn bad" href="/admin/wipe">Delete everything…</a></div></details></div></header>
-<main id="main">${body}</main>
-<footer class="site"><p>${h(org)} · private workspace, not indexed by search engines · <a href="/accessibility">Accessibility statement</a></p></footer>
+${DEMO ? '' : `<details class="kill"><summary aria-label="Kill switch"><span aria-hidden="true">⏻</span><span class="kl">Kill switch</span></summary><div class="menu"><p>Deletes every record and file in this workspace.</p><a class="btn bad" href="/admin/wipe">Delete everything…</a></div></details>`}</div></header>
+<main id="main">${DEMO ? '<div class="card" role="note" style="background:var(--warn-bg);margin-bottom:16px"><strong>Public demo.</strong> Two public examples, read-only: a Human Rights Watch release on Goma and an African Commission decision. Buttons that change things are switched off, and no AI runs here. <a href="https://evidencedesk.org/install/">Install your own</a></div>' : ''}${body}</main>
+<footer class="site"><p>${h(org)} · ${DEMO ? 'public demo with example data' : 'private workspace, not indexed by search engines'} · <a href="/help">Help</a> · <a href="/accessibility">Accessibility statement</a></p></footer>
 <nav class="bottom" aria-label="Quick links">${bottom}</nav>
 </body></html>`, { headers: { 'content-type': 'text/html; charset=utf-8' } });
 }

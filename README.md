@@ -2,13 +2,14 @@
 
 Human rights documentation for small teams. Hand in a testimony, a report or a decision, and an AI codes it into events, acts, victims and perpetrators, with every fact tied to the sentence it came from. Then check what is missing for court, and see the whole case as a narrative, a timeline and a map of who did what to whom.
 
-Website: [evidencedesk.org](https://evidencedesk.org)
+Website: [evidencedesk.org](https://evidencedesk.org) · [Try the demo](https://demo.evidencedesk.org) · [Methodology](https://evidencedesk.org/methodology/) · [Security](https://evidencedesk.org/security/)
 
 ## What it does
 
 1. **Hand in.** Upload a PDF, paste a link or text, or send it from other software through the API. The AI reads it and codes it in one go: events, acts, people and groups, dates, places, and the exact passages as evidence. Everything lands as a draft for a person to review.
 2. **Check.** Automatic checks flag what is missing (no named perpetrator, a single source, no medical evidence, vague dates). The AI adds a legal reading: the qualification of each act with its elements, who may be responsible, the forums where the case could go and their admissibility tests, precedents from your own database, the questions to go back with, and guidance for the next testimonies.
-3. **See.** Each case has a footnoted narrative, a timeline and a who-did-what-to-whom map. It all prints to PDF.
+3. **Trust it.** Every source gets a SHA-256 fingerprint at hand-in. Every quote shows whether it matches the source word for word, PDFs included. Duplicate people can be merged with a logged reason. An optional two-person rule keeps the person who handed a source in from approving it. A case exports as one ZIP with the originals, fingerprints and activity log.
+4. **See.** Each case has a footnoted narrative, a timeline and a who-did-what-to-whom map. It all prints to PDF.
 
 It also stores decisions of courts and treaty bodies (for example African Commission communications) as precedents, with their findings article by article.
 
