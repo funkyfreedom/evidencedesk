@@ -8,7 +8,7 @@ import { currentUser, type User } from './auth';
 import { adminPage, adminPost, loadExamples, wipePage } from './admin';
 import { page, h, badge, actLabel, who, quote, checksList, networkSvg, autoNarrative, savedNarrative, faviconSvg, legalSection, findingsTable, chips, safeUrl } from './ui';
 
-const VERSION = '0.9.0';
+const VERSION = '0.9.1';
 
 // Security headers on every response
 function secure(res: Response, isPublicAsset = false) {
@@ -16,7 +16,7 @@ function secure(res: Response, isPublicAsset = false) {
   const h = r.headers;
   h.set('X-Content-Type-Options', 'nosniff');
   h.set('X-Frame-Options', 'DENY');
-  h.set('Referrer-Policy', 'no-referrer');
+  h.set('Referrer-Policy', 'same-origin');
   h.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   h.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
   h.set('Cross-Origin-Opener-Policy', 'same-origin');
@@ -78,7 +78,8 @@ export default {
     // Changes must come from this site's own pages: a form on another site can't act with a signed-in person's session.
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       const origin = req.headers.get('origin'), site = req.headers.get('sec-fetch-site');
-      const ok = origin ? origin === url.origin : site ? (site === 'same-origin' || site === 'none') : env.DEV_MODE === 'true';
+      // Browsers set Sec-Fetch-Site themselves and a page can't fake it, so it decides. Origin is the fallback for older browsers.
+      const ok = site ? (site === 'same-origin' || site === 'none') : origin && origin !== 'null' ? origin === url.origin : env.DEV_MODE === 'true';
       if (!ok) return secure(refuse('Request refused', 'This request did not come from the workspace itself. Go back, reload the page and try again.', 403));
     }
     if (u.demo && req.method !== 'GET') return secure(refuse('This is a read-only demo', 'Install your own copy to hand in sources and use the AI. <a href="/">Back to the demo</a>.', 403));
