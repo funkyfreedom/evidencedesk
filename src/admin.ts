@@ -1,4 +1,5 @@
-import type { ClaudeEnv as Env } from './claude';
+import type { AIEnv as Env } from './ai';
+import { aiConfig } from './ai';
 import type { User } from './auth';
 import { createKey } from './api';
 import { page, h } from './ui';
@@ -34,8 +35,10 @@ ${newKey ? `<div class="card" role="status" style="background:var(--accent-bg)">
 <tr><td>Organisation name</td><td>${h(org)}</td></tr>
 <tr><td>Administrators</td><td>${h(env.ADMIN_EMAILS || '')}</td></tr>
 <tr><td>Cloudflare Access check</td><td>${set(env.ACCESS_TEAM_DOMAIN && env.ACCESS_AUD)}</td></tr>
-<tr><td>Claude API key (secret)</td><td>${set(env.ANTHROPIC_API_KEY)}</td></tr>
-<tr><td>Claude model</td><td>${h(env.CODER_MODEL || 'claude-opus-5-5')}</td></tr>
+<tr><td>AI provider (AI_PROVIDER)</td><td>${h(aiConfig(env).provider)}</td></tr>
+<tr><td>AI model (AI_MODEL)</td><td>${h(aiConfig(env).model || 'not set')}</td></tr>
+<tr><td>AI address</td><td>${h(aiConfig(env).url || 'not set')}</td></tr>
+<tr><td>AI key (secret AI_API_KEY)</td><td>${set(env.AI_API_KEY || env.ANTHROPIC_API_KEY)}</td></tr>
 <tr><td>Code new sources automatically</td><td>${env.AUTO_CODE === 'false' ? 'off' : 'on'}</td></tr>
 </tbody></table>
 
@@ -78,7 +81,7 @@ ${error ? `<p role="alert" style="color:#b42318;font-weight:700">${h(error)}</p>
 <ul>
 <li><strong>Cloudflare's backups.</strong> Cloudflare keeps a restore point of the database for 30 days (Time Travel). Anyone who can sign in to your Cloudflare account could bring the records back in that time. To remove that too, delete the database itself in the Cloudflare dashboard, under D1.</li>
 <li><strong>Copies outside the app.</strong> Printouts, downloaded PDFs, and copies in email or chat.</li>
-<li><strong>Text already sent to Claude.</strong> Anthropic handles it under its API terms. It isn't used for training.</li>
+<li><strong>Text already sent to the AI.</strong> Your AI provider's own terms apply to it.</li>
 </ul>`, '/admin', org);
 }
 

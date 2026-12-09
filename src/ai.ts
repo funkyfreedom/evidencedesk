@@ -5,32 +5,103 @@ import { CODING_RULES } from './prompts/coding_rules';
 import { REVIEW_RULES } from './prompts/review_rules';
 import { LEGAL_RULES } from './prompts/legal_rules';
 
-// Calls the Claude API with one tool and asks for the answer through it, so it is always structured.
-// (Newer models refuse a forced tool_choice, so the instruction goes in the system prompt.)
-// The key lives in a Cloudflare secret (ANTHROPIC_API_KEY); the model is a variable.
-export interface ClaudeEnv extends Env { ANTHROPIC_API_KEY?: string; CODER_MODEL?: string; JOBS?: Queue<any> }
+// Talks to whichever AI the workspace is set up with. Two dialects cover almost every provider:
+// the Anthropic Messages API, and the OpenAI-style chat completions API (OpenAI, Gemini, Mistral,
+// OpenRouter, Groq, DeepSeek, or a model on your own server through Ollama, vLLM or LM Studio).
+// Either way the AI answers through one tool, so the result is always structured.
+export interface AIEnv extends Env {
+  AI_PROVIDER?: string; AI_API_KEY?: string; AI_MODEL?: string; AI_BASE_URL?: string; AI_MAX_TOKENS?: string;
+  ANTHROPIC_API_KEY?: string; CODER_MODEL?: string; // older setting names, still read
+  JOBS?: Queue<any>;
+}
 
-const tool = (name: string) => { const t = TOOLS.find(t => t.name === name)!; return { name: t.name, description: t.description, input_schema: t.inputSchema }; };
+const PRESETS: Record<string, { url: string; style: 'anthropic' | 'openai'; model?: string }> = {
+  anthropic: { url: 'https://api.anthropic.com/v1', style: 'anthropic', model: 'claude-opus-5-5' },
+  openai: { url: 'https://api.openai.com/v1', style: 'openai' },
+  gemini: { url: 'https://generativelanguage.googleapis.com/v1beta/openai', style: 'openai' },
+  mistral: { url: 'https://api.mistral.ai/v1', style: 'openai' },
+  openrouter: { url: 'https://openrouter.ai/api/v1', style: 'openai' },
+  custom: { url: '', style: 'openai' },
+};
 
-async function callClaude(env: ClaudeEnv, system: string, content: any[], toolName: string, maxTokens = 32000) {
-  if (!env.ANTHROPIC_API_KEY) throw new Error('No Claude API key set. Add ANTHROPIC_API_KEY as a Cloudflare secret.');
-  const res = await fetch('https://api.anthropic.com/v1/messages', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
-    body: JSON.stringify({
-      model: env.CODER_MODEL || 'claude-opus-5-5',
-      max_tokens: maxTokens,
-      system: `${system}\n\nAnswer only by calling the ${toolName} tool, once, with the complete result. Do not reply in plain text.`,
-      tools: [tool(toolName)],
-      tool_choice: { type: 'auto' },
-      messages: [{ role: 'user', content }],
-    }),
+export function aiConfig(env: AIEnv) {
+  const key = env.AI_API_KEY || env.ANTHROPIC_API_KEY || '';
+  const provider = (env.AI_PROVIDER || (env.AI_BASE_URL ? 'custom' : 'anthropic')).toLowerCase().trim();
+  const preset = PRESETS[provider] || PRESETS.custom;
+  const url = (env.AI_BASE_URL || preset.url).replace(/\/+$/, '');
+  const model = env.AI_MODEL || env.CODER_MODEL || preset.model || '';
+  // A model on your own server may need no key at all
+  const ready = !!url && !!model && (!!key || /^https?:\/\/(localhost|127\.|10\.|192\.168\.)/.test(url) || env.AI_API_KEY === 'none');
+  return { provider, style: preset.style, url, model, key, ready, label: `${provider}:${model || 'no model set'}` };
+}
+
+export const aiReady = (env: AIEnv) => aiConfig(env).ready;
+
+async function callAI(env: AIEnv, system: string, content: any[], toolName: string, maxTokens = 32000) {
+  const c = aiConfig(env);
+  if (!c.key && !c.ready) throw new PermanentError('No AI key set. Add AI_API_KEY as a Cloudflare secret (see Admin).');
+  if (!c.model) throw new PermanentError(`No model set. Add AI_MODEL with the model name your provider (${c.provider}) gives you.`);
+  if (!c.url) throw new PermanentError('No AI address set. Add AI_BASE_URL, the address of your provider\'s OpenAI-compatible API.');
+  const sys = `${system}\n\nAnswer only by calling the ${toolName} tool, once, with the complete result. Do not reply in plain text.`;
+  const t = TOOLS.find(t => t.name === toolName)!;
+  const fail = async (res: Response) => {
+    const msg = `AI provider ${res.status}: ${(await res.text()).slice(0, 300)}`;
+    return (res.status >= 400 && res.status < 500 && res.status !== 429) ? new PermanentError(msg) : new Error(msg);
+  };
+
+  if (c.style === 'anthropic') {
+    const res = await fetch(`${c.url}/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': c.key, 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify({
+        model: c.model, max_tokens: Number(env.AI_MAX_TOKENS) || maxTokens, system: sys,
+        tools: [{ name: t.name, description: t.description, input_schema: t.inputSchema }],
+        tool_choice: { type: 'auto' }, messages: [{ role: 'user', content }],
+      }),
+    });
+    if (!res.ok) throw await fail(res);
+    const data: any = await res.json();
+    const use = data.content.find((b: any) => b.type === 'tool_use');
+    if (!use) throw new PermanentError('The AI answered without the structured result. Try again, or hand in a shorter source.');
+    return { input: use.input, usage: data.usage };
+  }
+
+  // OpenAI-style: convert the content blocks
+  const parts = content.map((b: any) => {
+    if (b.type === 'text') return { type: 'text', text: b.text };
+    if (b.type === 'image') return { type: 'image_url', image_url: { url: `data:${b.source.media_type};base64,${b.source.data}` } };
+    if (b.type === 'document') return { type: 'file', file: { filename: 'source.pdf', file_data: `data:application/pdf;base64,${b.source.data}` } };
+    return b;
   });
-  if (!res.ok) { const msg = `Claude API ${res.status}: ${(await res.text()).slice(0, 300)}`; throw (res.status >= 400 && res.status < 500 && res.status !== 429) ? new PermanentError(msg) : new Error(msg); }
-  const data: any = await res.json();
-  const use = data.content.find((c: any) => c.type === 'tool_use');
-  if (!use) throw new PermanentError('Claude answered without the structured result. Try again, or hand in a shorter source.');
-  return { input: use.input, usage: data.usage };
+  const body: any = {
+    model: c.model,
+    messages: [{ role: 'system', content: sys }, { role: 'user', content: parts }],
+    tools: [{ type: 'function', function: { name: t.name, description: t.description, parameters: t.inputSchema } }],
+  };
+  if (env.AI_MAX_TOKENS) body[c.url.includes('api.openai.com') ? 'max_completion_tokens' : 'max_tokens'] = Number(env.AI_MAX_TOKENS);
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (c.key && c.key !== 'none') headers.authorization = `Bearer ${c.key}`;
+  let res: Response | null = null;
+  // Ask for the tool outright; some providers only accept "auto", so step down if refused.
+  for (const choice of ['required', 'auto']) {
+    res = await fetch(`${c.url}/chat/completions`, { method: 'POST', headers, body: JSON.stringify({ ...body, tool_choice: choice }) });
+    if (res.ok || res.status !== 400) break;
+    const txt = await res.clone().text();
+    if (!/tool_choice|required/i.test(txt)) break;
+  }
+  if (!res!.ok) {
+    const e = await fail(res!);
+    if (parts.some((p: any) => p.type === 'file')) throw new PermanentError(`${e.message}\nThis AI provider may not read PDF files. Hand in a Word or text version, or paste the text.`);
+    throw e;
+  }
+  const data: any = await res!.json();
+  const call = data.choices?.[0]?.message?.tool_calls?.find((x: any) => x.function?.name === toolName) || data.choices?.[0]?.message?.tool_calls?.[0];
+  if (!call) throw new PermanentError('The AI answered without the structured result. Try a stronger model, or hand in a shorter source.');
+  let input: any;
+  try { input = typeof call.function.arguments === 'string' ? JSON.parse(call.function.arguments) : call.function.arguments; }
+  catch { throw new PermanentError('The AI returned a result that is not valid JSON. Try again, or use a stronger model.'); }
+  const u = data.usage || {};
+  return { input, usage: { input_tokens: u.prompt_tokens, output_tokens: u.completion_tokens, provider: c.provider, model: c.model } };
 }
 
 export const MAX_PDF_MB = 24;
@@ -73,7 +144,7 @@ const htmlToText = (html: string) => html
   .replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n\n').trim();
 
 // 1. Auto-code a queued source into a draft batch
-export async function codeSource(env: ClaudeEnv, sourceId: string) {
+export async function codeSource(env: AIEnv, sourceId: string) {
   const s = await env.DB.prepare('SELECT * FROM sources WHERE id=?').bind(sourceId).first<any>();
   if (!s) throw new PermanentError('Source not found (it may have been deleted).');
   if (s.queue_status === 'stopped' || s.queue_status === 'coded') return null;
@@ -88,9 +159,9 @@ export async function codeSource(env: ClaudeEnv, sourceId: string) {
       if (!head) throw new Error('The uploaded file is missing from storage.');
       const mb = head.size / 1048576;
       if (ct === 'application/pdf' || name.endsWith('.pdf')) {
-        // The Claude API takes requests up to 32 MB, and base64 adds a third. Big files would also
+        // AI APIs take requests of about 32 MB at most, and base64 adds a third. Big files would also
         // run the worker out of memory, so stop here with a clear message instead.
-        if (mb > MAX_PDF_MB) throw new Error(`This PDF is ${mb.toFixed(0)} MB. Claude can read PDFs up to about ${MAX_PDF_MB} MB. Split it, or save only the pages you need (Print, then Save as PDF), and hand that in.`);
+        if (mb > MAX_PDF_MB) throw new Error(`This PDF is ${mb.toFixed(0)} MB. the AI can read PDFs up to about ${MAX_PDF_MB} MB. Split it, or save only the pages you need (Print, then Save as PDF), and hand that in.`);
         const buf = new Uint8Array(await (await env.FILES.get(s.file_key))!.arrayBuffer());
         content.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: b64(buf) } });
       } else if (name.endsWith('.docx') || ct.includes('wordprocessingml')) {
@@ -102,11 +173,11 @@ export async function codeSource(env: ClaudeEnv, sourceId: string) {
         text = await (await env.FILES.get(s.file_key))!.text();
         await env.DB.prepare('UPDATE sources SET text=? WHERE id=?').bind(text, sourceId).run();
       } else if (/\.(jpe?g|png|webp|gif)$/.test(name) || ct.startsWith('image/')) {
-        if (mb > 5) throw new Error(`This image is ${mb.toFixed(1)} MB. Claude takes images up to 5 MB.`);
+        if (mb > 5) throw new Error(`This image is ${mb.toFixed(1)} MB. Images can be up to 5 MB.`);
         const media = ct.startsWith('image/') ? ct : name.endsWith('.png') ? 'image/png' : name.endsWith('.webp') ? 'image/webp' : name.endsWith('.gif') ? 'image/gif' : 'image/jpeg';
         content.push({ type: 'image', source: { type: 'base64', media_type: media, data: b64(new Uint8Array(await (await env.FILES.get(s.file_key))!.arrayBuffer())) } });
       } else {
-        throw new Error('Claude can read PDF, Word (.docx), text and image files. For an old .doc, audio or video, hand in a PDF or a transcript instead.');
+        throw new Error('Sources can be PDF, Word (.docx), text or image files. For an old .doc, audio or video, hand in a PDF or a transcript instead.');
       }
     } else if (!text && s.url) {
       const r = await fetch(s.url, { headers: { 'user-agent': 'EvidenceDesk/0.1' } });
@@ -134,13 +205,13 @@ export async function codeSource(env: ClaudeEnv, sourceId: string) {
   const known = (await env.DB.prepare("SELECT id, kind, name FROM actors WHERE status != 'rejected' ORDER BY name LIMIT 500").all()).results;
   content.push({ type: 'text', text: `Source title: ${s.title}\nType: ${s.kind}\nFrom: ${s.author_org || 'unknown'}\nLink: ${s.url || 'none'}\n\nVOCABULARY (use only these act types and roles):\n${JSON.stringify(vocab)}\n\nKNOWN ACTORS (use existing_id when clearly the same):\n${JSON.stringify(known)}${caseNote}\n\nCode this source now with one ingest_batch call. Set source.existing_id to "${sourceId}". Do not include source.text.` });
   try {
-    const { input, usage } = await callClaude(env, CODING_RULES, content, 'ingest_batch', 64000);
+    const { input, usage } = await callAI(env, CODING_RULES, content, 'ingest_batch', 64000);
     const now = await env.DB.prepare('SELECT queue_status FROM sources WHERE id=?').bind(sourceId).first<any>();
-    if (!now || now.queue_status === 'stopped') return null; // stopped or deleted while Claude was working
+    if (!now || now.queue_status === 'stopped') return null; // stopped or deleted while the AI was working
     input.source = { ...(input.source || {}), title: s.title, existing_id: sourceId };
     if (text) input.source.text = undefined;
-    const out = await D.ingestBatch(env, input, 'auto-coder', `claude-api:${env.CODER_MODEL || 'claude-opus-5-5'}`);
-    await env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind('auto-coder', 'claude-api', 'usage', 'batch', out.batch_id, JSON.stringify(usage)).run();
+    const out = await D.ingestBatch(env, input, 'auto-coder', `ai:${aiConfig(env).label}`);
+    await env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind('auto-coder', 'ai', 'usage', 'batch', out.batch_id, JSON.stringify(usage)).run();
     return out;
   } catch (e: any) {
     await env.DB.prepare("UPDATE sources SET queue_status='failed', notes=coalesce(notes,'') || ? WHERE id=?").bind(`\nCoding failed: ${e.message}`, sourceId).run();
@@ -149,29 +220,29 @@ export async function codeSource(env: ClaudeEnv, sourceId: string) {
 }
 
 // 2. Legal review of a case
-export async function reviewCase(env: ClaudeEnv, eventId: string, forum?: string) {
+export async function reviewCase(env: AIEnv, eventId: string, forum?: string) {
   const cf = await D.getCaseFile(env, eventId);
   if (!cf) throw new Error('Case not found');
-  const { input } = await callClaude(env, REVIEW_RULES, [{ type: 'text', text: `CASE FILE:\n${JSON.stringify(cf)}\n\nForum to assess: ${forum || 'the most likely one; say which'}.\nSave the review with save_case_review, event_id "${eventId}".` }], 'save_case_review', 8000);
+  const { input } = await callAI(env, REVIEW_RULES, [{ type: 'text', text: `CASE FILE:\n${JSON.stringify(cf)}\n\nForum to assess: ${forum || 'the most likely one; say which'}.\nSave the review with save_case_review, event_id "${eventId}".` }], 'save_case_review', 8000);
   input.event_id = eventId;
-  return D.saveCaseReview(env, input, 'case-checker', 'claude-api');
+  return D.saveCaseReview(env, input, 'case-checker', `ai:${aiConfig(env).label}`);
 }
 
 // 3. Court narrative with footnotes
-export async function writeNarrative(env: ClaudeEnv, eventId: string) {
+export async function writeNarrative(env: AIEnv, eventId: string) {
   const cf = await D.getCaseFile(env, eventId);
   if (!cf) throw new Error('Case not found');
-  const { input } = await callClaude(env, REVIEW_RULES, [{ type: 'text', text: `CASE FILE:\n${JSON.stringify(cf)}\n\nWrite the court narrative for this case following the "Court narrative" rules, and save it with save_narrative, event_id "${eventId}", audience "court".` }], 'save_narrative', 8000);
+  const { input } = await callAI(env, REVIEW_RULES, [{ type: 'text', text: `CASE FILE:\n${JSON.stringify(cf)}\n\nWrite the court narrative for this case following the "Court narrative" rules, and save it with save_narrative, event_id "${eventId}", audience "court".` }], 'save_narrative', 8000);
   input.event_id = eventId;
-  return D.saveNarrative(env, input, 'narrative-writer', 'claude-api');
+  return D.saveNarrative(env, input, 'narrative-writer', `ai:${aiConfig(env).label}`);
 }
 
 // 4. Legal analysis: qualification, responsibility, forums, precedents, gaps
-export async function analyseCase(env: ClaudeEnv, eventId: string, forum?: string) {
+export async function analyseCase(env: AIEnv, eventId: string, forum?: string) {
   const cf = await D.getCaseFile(env, eventId);
   if (!cf) throw new Error('Case not found');
   const precedents = await D.precedentDigest(env);
-  const { input } = await callClaude(env, LEGAL_RULES, [{ type: 'text', text: `CASE FILE:\n${JSON.stringify(cf)}\n\nDECISIONS IN THE DATABASE (the only precedents you may cite):\n${JSON.stringify(precedents)}\n\n${forum ? `The user is most interested in: ${forum}.\n` : ''}Save the analysis with save_legal_analysis, event_id "${eventId}".` }], 'save_legal_analysis', 16000);
+  const { input } = await callAI(env, LEGAL_RULES, [{ type: 'text', text: `CASE FILE:\n${JSON.stringify(cf)}\n\nDECISIONS IN THE DATABASE (the only precedents you may cite):\n${JSON.stringify(precedents)}\n\n${forum ? `The user is most interested in: ${forum}.\n` : ''}Save the analysis with save_legal_analysis, event_id "${eventId}".` }], 'save_legal_analysis', 16000);
   input.event_id = eventId;
-  return D.saveLegalAnalysis(env, input, 'legal-analyst', 'claude-api');
+  return D.saveLegalAnalysis(env, input, 'legal-analyst', `ai:${aiConfig(env).label}`);
 }

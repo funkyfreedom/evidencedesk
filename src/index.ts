@@ -1,6 +1,6 @@
 import * as D from './db';
-import type { ClaudeEnv as Env } from './claude';
-import { codeSource, reviewCase, writeNarrative, analyseCase, PermanentError, MAX_PDF_MB } from './claude';
+import type { AIEnv as Env } from './ai';
+import { codeSource, reviewCase, writeNarrative, analyseCase, PermanentError, MAX_PDF_MB, aiReady } from './ai';
 import { handleMcp } from './mcp';
 import { handleApi } from './api';
 import { ensureMigrated, SCHEMA_VERSION } from './migrate';
@@ -8,7 +8,7 @@ import { currentUser, type User } from './auth';
 import { adminPage, adminPost, loadExamples, wipePage } from './admin';
 import { page, h, badge, actLabel, who, quote, checksList, networkSvg, autoNarrative, savedNarrative, faviconSvg, legalSection, findingsTable, chips } from './ui';
 
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 
 // Security headers on every response
 function secure(res: Response, isPublicAsset = false) {
@@ -29,14 +29,14 @@ const refuse = (title: string, body: string, status: number) =>
   new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${title}</title></head><body style="font:16px/1.6 system-ui,sans-serif;max-width:560px;margin:15vh auto;padding:0 20px;color:#14202e"><h1 style="font-size:24px">${title}</h1><p>${body}</p></body></html>`, { status, headers: { 'content-type': 'text/html; charset=utf-8' } });
 
 async function enqueue(req: Request, env: Env, job: any, back: string) {
-  if (!env.ANTHROPIC_API_KEY) return Response.redirect(new URL(back.replace(/msg=\w+/, 'msg=nokey'), req.url).toString(), 303);
+  if (!aiReady(env)) return Response.redirect(new URL(back.replace(/msg=\w+/, 'msg=nokey'), req.url).toString(), 303);
   if (job.job === 'code') await env.DB.prepare("UPDATE sources SET queue_status='coding', queue_started=datetime('now') WHERE id=?").bind(job.id).run();
   await env.JOBS!.send(job);
   return Response.redirect(new URL(back, req.url).toString(), 303);
 }
 
 export default {
-  // Background jobs: Claude can take minutes on long reports, so it runs here, with retries.
+  // Background jobs: the AI can take minutes on long reports, so it runs here, with retries.
   async queue(batch: MessageBatch<any>, env: Env) {
     await ensureMigrated(env.DB);
     for (const msg of batch.messages) {
@@ -68,7 +68,7 @@ export default {
     if (env.DEMO_MODE === 'true') await loadExamples(env, 'demo-setup');
     const u = await currentUser(req, env);
     if (!u) return secure(refuse('Sign-in required', 'This workspace is private. Open it through your organisation\'s sign-in link.', 403));
-    if (u.demo && req.method !== 'GET') return secure(refuse('This is a read-only demo', 'Install your own copy to hand in sources and run Claude. <a href="/">Back to the demo</a>.', 403));
+    if (u.demo && req.method !== 'GET') return secure(refuse('This is a read-only demo', 'Install your own copy to hand in sources and use the AI. <a href="/">Back to the demo</a>.', 403));
     return secure(await this.route(req, env, u, url, p));
   },
 
@@ -135,14 +135,14 @@ export default {
 };
 
 const MSG: Record<string, string> = {
-  code: 'Claude is coding this source. A short text takes a minute or two, a long report 5 to 10 minutes. The draft then appears under “Waiting for review”.',
-  stopped: 'Stopped. Nothing from this job will be saved. If Claude was already answering, that answer still counts toward your API bill.',
+  code: 'The AI is coding this source. A short text takes a minute or two, a long report 5 to 10 minutes. The draft then appears under “Waiting for review”.',
+  stopped: 'Stopped. Nothing from this job will be saved. If the AI was already answering, that answer still counts toward your API bill.',
   deleted: 'Deleted, with its file and everything coded from it.',
   wiped: 'Everything has been deleted. The workspace is empty.',
-  review: 'Claude is checking this case. Refresh in a minute to see the legal review.',
-  narrative: 'Claude is writing the court narrative. Refresh in a minute.',
-  legal: 'Claude is building the legal analysis. Refresh in a minute or two.',
-  nokey: 'The Claude API key is not set yet. Add ANTHROPIC_API_KEY as a Cloudflare secret to switch this on.',
+  review: 'The AI is checking this case. Refresh in a minute to see the legal review.',
+  narrative: 'The AI is writing the court narrative. Refresh in a minute.',
+  legal: 'The AI is building the legal analysis. Refresh in a minute or two.',
+  nokey: 'No AI is connected yet. Add your AI provider\'s key as the Cloudflare secret AI_API_KEY (see Admin for the settings).',
 };
 const delForm = (id: string) => `<details class="del" style="display:inline-block;margin-left:6px"><summary class="btn ghost" style="display:inline-block">Delete</summary><form method="post" action="/sources/${id}/delete" style="margin-top:6px"><span class="hint">Deletes the file and anything coded from it. This can't be undone.</span><br><button class="btn bad">Yes, delete it</button></form></details>`;
 const notice = (m?: string | null) => m && MSG[m] ? `<div class="card" role="status" style="background:var(--accent-bg)">${MSG[m]}</div>` : '';
@@ -164,7 +164,7 @@ ${notice(msg)}<h1>${h(org)}</h1><p class="sub">Hand in testimonies and reports, 
 <h2>Waiting for review (${drafts.length})</h2>
 ${drafts.length ? drafts.map(b => `<div class="card"><div class="row"><strong><a href="/batches/${b.id}">${h(b.source_title)}</a></strong>${badge('draft')}</div><p class="hint">Coded by ${h(b.created_by)} via ${h(b.via)} · ${h(b.created_at)}</p></div>`).join('') : '<p class="hint">Nothing to review.</p>'}
 <h2>Handed in, waiting to be coded (${queue.length})</h2>
-${queue.length ? `<table><thead><tr><th>Source</th><th>Handed in</th><th>Status</th></tr></thead><tbody>${queue.map(q => `<tr><td>${h(q.title)}${q.url ? `<br><a href="${h(q.url)}" rel="noopener">${h(q.url)}</a>` : ''}${q.file_key ? `<br><a href="/files/${encodeURIComponent(q.file_key)}">Uploaded file</a>` : ''}</td><td>${h(q.created_by)}<br><span class="hint">${h(q.created_at)}</span></td><td>${q.queue_status === 'coding' ? `<span class="badge b-draft">Claude is coding…</span><span class="hint" style="display:block;margin:4px 0">Long reports take 5 to 10 minutes. Reload to check.</span><form method="post" action="/queue/${q.id}/stop" style="display:inline"><button class="btn ghost">Stop</button></form>` : `${q.queue_status === 'stopped' ? '<span class="badge">stopped</span> ' : ''}${q.queue_status === 'failed' ? `<span class="badge b-rejected">failed</span> ${q.notes ? `<span class="hint" style="display:block;margin:4px 0">${h(String(q.notes).trim().split('\n').pop()!.replace(/^Coding failed: /, ''))}</span>` : ''}` : ''}<form method="post" action="/queue/${q.id}/code" style="display:inline"><button class="btn ghost">Code now</button></form>`}${admin ? delForm(q.id) : ''}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">Queue is empty. <a href="/upload">Hand in a source</a>.</p>'}
+${queue.length ? `<table><thead><tr><th>Source</th><th>Handed in</th><th>Status</th></tr></thead><tbody>${queue.map(q => `<tr><td>${h(q.title)}${q.url ? `<br><a href="${h(q.url)}" rel="noopener">${h(q.url)}</a>` : ''}${q.file_key ? `<br><a href="/files/${encodeURIComponent(q.file_key)}">Uploaded file</a>` : ''}</td><td>${h(q.created_by)}<br><span class="hint">${h(q.created_at)}</span></td><td>${q.queue_status === 'coding' ? `<span class="badge b-draft">The AI is coding…</span><span class="hint" style="display:block;margin:4px 0">Long reports take 5 to 10 minutes. Reload to check.</span><form method="post" action="/queue/${q.id}/stop" style="display:inline"><button class="btn ghost">Stop</button></form>` : `${q.queue_status === 'stopped' ? '<span class="badge">stopped</span> ' : ''}${q.queue_status === 'failed' ? `<span class="badge b-rejected">failed</span> ${q.notes ? `<span class="hint" style="display:block;margin:4px 0">${h(String(q.notes).trim().split('\n').pop()!.replace(/^Coding failed: /, ''))}</span>` : ''}` : ''}<form method="post" action="/queue/${q.id}/code" style="display:inline"><button class="btn ghost">Code now</button></form>`}${admin ? delForm(q.id) : ''}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">Queue is empty. <a href="/upload">Hand in a source</a>.</p>'}
 <h2>Recent events</h2>${eventsTable(events)}
 ${!events.length && admin ? `<form method="post" action="/admin/examples" class="card"><strong>Empty workspace.</strong> Load two public example cases to see how it works (Human Rights Watch on Goma, and an African Commission decision). <p><button class="btn">Load the examples</button></p></form>` : ''}`, '/', org);
 }
@@ -200,7 +200,7 @@ async function caseGroupPage(env: Env, id: string, org: string, admin = false) {
   return page(c.title, `<p class="hint"><a href="/cases">Cases</a> / ${h(c.title)}</p>
 <h1>${h(c.title)}</h1>${c.description ? `<p class="sub">${h(c.description)}</p>` : ''}
 <div class="grid"><div class="stat"><b>${events.length}</b><span>Events</span></div><div class="stat"><b>${events.reduce((n: number, e: any) => n + e.acts, 0)}</b><span>Acts</span></div><div class="stat"><b>${people.length}</b><span>People and groups</span></div><div class="stat"><b>${sources.length}</b><span>Sources</span></div></div>
-<p class="row"><a class="btn" href="/upload?case=${c.id}">Hand in sources for this case</a><span class="hint">Claude links new testimonies to the events already here, so 5 accounts of one massacre stay one event.</span></p>
+<p class="row"><a class="btn" href="/upload?case=${c.id}">Hand in sources for this case</a><span class="hint">The AI links new testimonies to the events already here, so 5 accounts of one massacre stay one event.</span></p>
 <h2>Events</h2>${eventsTable(events, { removeFrom: c.id })}
 ${others.length ? `<form method="post" action="/events/${others[0].id}/cases" class="row" onsubmit="this.action='/events/'+this.querySelector('[name=ev]').value+'/cases'" style="margin-top:12px"><input type="hidden" name="case_id" value="${c.id}"><input type="hidden" name="back" value="/cases/${c.id}"><label for="ev" style="margin:0">Add an event</label><select id="ev" name="ev" style="width:auto;max-width:100%">${others.map(e => `<option value="${e.id}">${h(e.title)}</option>`).join('')}</select><button class="btn ghost">Add</button></form>` : ''}
 <h2>Sources</h2>
@@ -212,10 +212,10 @@ ${admin ? `<details class="noprint" style="margin-top:28px"><summary class="hint
 
 function uploadForm(org: string, done?: string, cases: any[] = [], caseId?: string | null) {
   return page('Hand in a source', `
-<h1>Hand in a source</h1><p class="sub">A report, press release, written testimony, or the transcript of an oral testimony. It goes into the queue, and Claude codes it into events, acts and people for review.</p>
+<h1>Hand in a source</h1><p class="sub">A report, press release, written testimony, or the transcript of an oral testimony. It goes into the queue, and the AI codes it into events, acts and people for review.</p>
 ${done ? `<div class="card" role="status" style="background:var(--accent-bg)"><strong>Received.</strong> ${h(done)} <a href="/">See the queue</a>.</div>` : ''}
 <form class="card" method="post" enctype="multipart/form-data">
- <label for="case_id">Case</label>${caseSelect(cases, caseId)}<p class="hint">Hand several testimonies about the same events in to one case: Claude adds each new account to the events already recorded there.</p>
+ <label for="case_id">Case</label>${caseSelect(cases, caseId)}<p class="hint">Hand several testimonies about the same events in to one case: the AI adds each new account to the events already recorded there.</p>
  <label for="title">Title</label><input id="title" name="title" required placeholder="e.g. Testimony of a market trader, Goma">
  <label for="kind">Type</label><select id="kind" name="kind"><option value="report">Report or press release</option><option value="written_testimony">Written testimony</option><option value="oral_testimony">Oral testimony (transcript)</option><option value="document">Other document</option><option value="media">Photo or video</option></select>
  <label for="author_org">From</label><input id="author_org" name="author_org" placeholder="Organisation or person who produced it">
@@ -236,7 +236,7 @@ async function uploadPost(req: Request, env: Env, user: string) {
   const ids: string[] = [];
   if (files.length) for (const file of files) ids.push((await D.queueSource(env, { ...base, title: files.length > 1 ? `${base.title}: ${file.name}` : base.title, url: files.length === 1 ? String(f.get('url') || '') : '', text: files.length === 1 ? String(f.get('text') || '') : '', file }, user)).source_id);
   else ids.push((await D.queueSource(env, { ...base, url: String(f.get('url') || ''), text: String(f.get('text') || '') }, user)).source_id);
-  if (env.ANTHROPIC_API_KEY && (env as any).AUTO_CODE === 'true') for (const id of ids) { await env.DB.prepare("UPDATE sources SET queue_status='coding' WHERE id=?").bind(id).run(); await env.JOBS!.send({ job: 'code', id }); }
+  if (aiReady(env) && (env as any).AUTO_CODE === 'true') for (const id of ids) { await env.DB.prepare("UPDATE sources SET queue_status='coding' WHERE id=?").bind(id).run(); await env.JOBS!.send({ job: 'code', id }); }
   const cases = await D.listCases(env);
   return uploadForm(env.ORG_NAME || 'Evidence Desk', ids.length > 1 ? `${ids.length} sources are in the queue.` : 'It is in the queue.', cases, caseId || null);
 }
@@ -274,11 +274,11 @@ ${e.summary ? `<p>${h(e.summary)}</p>` : ''}
 <div class="card" style="margin:12px 0"><p style="margin:0 0 6px"><strong>Sources (${srcs.length})</strong> ${srcs.length ? srcs.map((x: any) => `<span class="chip">${h(x.title)}${x.author_org ? ` · ${h(x.author_org)}` : ''}</span>`).join(' ') : '<span class="hint">none</span>'}</p>
 <p style="margin:0" class="row"><strong>Cases</strong> ${inCases.length ? chips(inCases, '/cases/') : '<span class="hint">not in a case yet</span>'}</p>
 <form method="post" action="/events/${e.id}/cases" class="row noprint" style="margin-top:8px"><label for="case_id" style="margin:0">Add to a case</label>${caseSelect(allCases.filter((c: any) => !inCases.some((x: any) => x.id === c.id)), null, 'Choose…')}<button class="btn ghost">Add</button></form>
-<p class="hint noprint" style="margin:8px 0 0">More testimonies about this event? <a href="/upload${inCases[0] ? `?case=${inCases[0].id}` : ''}">Hand them in</a>${inCases[0] ? ' for this case, and Claude adds them to this event.' : ' after adding the event to a case, and Claude adds them to it.'}</p></div>
+<p class="hint noprint" style="margin:8px 0 0">More testimonies about this event? <a href="/upload${inCases[0] ? `?case=${inCases[0].id}` : ''}">Hand them in</a>${inCases[0] ? ' for this case, and the AI adds them to this event.' : ' after adding the event to a case, and the AI adds them to it.'}</p></div>
 <nav class="toc noprint" aria-label="On this page"><a href="#story">Narrative</a> · <a href="#map">Who did what to whom</a> · <a href="#timeline">Timeline</a> · <a href="#legal">Legal analysis</a> · <a href="#gaps">What is missing</a> · <a href="#acts">Acts and evidence</a> · <a href="javascript:print()">Print or save as PDF</a></nav>
 
 <h2 id="story">Narrative</h2>
-<form method="post" action="/events/${e.id}/narrative" class="noprint" style="margin:0 0 10px"><button class="btn ghost">${narrative ? 'Rewrite' : 'Write'} the court narrative with Claude</button></form>
+<form method="post" action="/events/${e.id}/narrative" class="noprint" style="margin:0 0 10px"><button class="btn ghost">${narrative ? 'Rewrite' : 'Write'} the court narrative with the AI</button></form>
 <div class="card">${narrative ? `<p class="hint">${h(narrative.title || 'Narrative')} · written by ${h(narrative.created_by)} via ${h(narrative.via)} · ${h(narrative.created_at)}</p>${savedNarrative(narrative)}` : `<p class="hint">Drafted automatically from the records. Use the button above for a version written by Claude.</p>${autoNarrative(acts)}`}</div>
 
 <h2 id="map">Who did what to whom</h2>${networkSvg(acts)}
@@ -291,7 +291,7 @@ ${e.summary ? `<p>${h(e.summary)}</p>` : ''}
 ${legalSection(legal)}
 
 <h2 id="gaps">What is missing</h2>
-<form method="post" action="/events/${e.id}/review" class="row noprint" style="margin:0 0 10px"><label for="forum" style="margin:0">Forum</label><select id="forum" name="forum" style="width:auto"><option value="">Let Claude choose</option><option>International Criminal Court</option><option>National military court</option><option>African Commission on Human and Peoples' Rights</option><option>UN special procedures (urgent appeal)</option><option>UN Fact-Finding Mission or Commission of Inquiry</option></select><button class="btn">${r ? 'Check again' : 'Check this case for court'}</button></form>
+<form method="post" action="/events/${e.id}/review" class="row noprint" style="margin:0 0 10px"><label for="forum" style="margin:0">Forum</label><select id="forum" name="forum" style="width:auto"><option value="">Let the AI choose</option><option>International Criminal Court</option><option>National military court</option><option>African Commission on Human and Peoples' Rights</option><option>UN special procedures (urgent appeal)</option><option>UN Fact-Finding Mission or Commission of Inquiry</option></select><button class="btn">${r ? 'Check again' : 'Check this case for court'}</button></form>
 ${r ? `<div class="card"><div class="row"><strong>Legal review</strong>${badge(r.readiness)}${r.forum ? `<span class="hint">Forum: ${h(r.forum)}</span>` : ''}</div><p>${h(r.summary)}</p>
 ${r.missing.length ? `<h3>Key facts missing</h3><ul>${r.missing.map((m: any) => `<li>${m.priority ? `<span class="lvl ${h(m.priority)}">${h(m.priority)}</span>` : ''}<strong>${h(m.fact)}</strong>. ${h(m.why)}</li>`).join('')}</ul>` : ''}
 ${r.follow_up.length ? `<h3>Go back and ask</h3><ol>${r.follow_up.map((f: any) => `<li>${f.to ? `<strong>${h(f.to)}:</strong> ` : ''}${h(f.question)}</li>`).join('')}</ol>` : ''}

@@ -1,11 +1,11 @@
 # Installing Evidence Desk
 
-This guide is for organisations that want their own copy, with their data in their own Cloudflare account. You do not need to be a developer. You can also give this page to Claude in Chrome and ask it to do the steps with you.
+This guide is for organisations that want their own copy, with their data in their own Cloudflare account. You do not need to be a developer. You can also give this page to an AI assistant that can use your browser and ask it to do the steps with you.
 
 You need:
 - A GitHub account (free)
 - A Cloudflare account on the Workers Paid plan ($5 a month)
-- A Claude API key from console.anthropic.com, with a monthly spend limit
+- An API key from an AI provider, with a monthly spend limit (see [Choosing an AI](#choosing-an-ai))
 - A domain or subdomain for the workspace, for example `evidence.yourngo.org`, managed in Cloudflare
 
 ## 1. Deploy
@@ -40,9 +40,28 @@ In **Workers & Pages → evidencedesk → Settings → Variables and Secrets**, 
 | `ACCESS_AUD` | Text | the application's Audience tag |
 | `ADMIN_EMAILS` | Text | emails of the people who approve batches and manage API keys, separated by commas |
 | `ORG_NAME` | Text | your organisation's name |
-| `ANTHROPIC_API_KEY` | **Secret** | your Claude API key |
+| `AI_PROVIDER` | Text | `anthropic`, `openai`, `gemini`, `mistral`, `openrouter` or `custom` |
+| `AI_MODEL` | Text | the model name your provider gives you (optional for `anthropic`) |
+| `AI_API_KEY` | **Secret** | your AI provider's API key |
 
-Optional: `CODER_MODEL` (default `claude-opus-5-5`), `AUTO_CODE` (`false` to code hand-ins only on request).
+Optional: `AI_BASE_URL` (needed for `custom`), `AI_MAX_TOKENS`, `AUTO_CODE` (`false` to code hand-ins only on request).
+
+## Choosing an AI
+
+Evidence Desk works with any AI that has an API. It speaks the two common dialects: Anthropic's, and the OpenAI-style one that most other providers copy.
+
+| Provider | `AI_PROVIDER` | `AI_MODEL` | Notes |
+|---|---|---|---|
+| Anthropic (Claude) | `anthropic` | optional | Reads PDFs, Word, text and images |
+| OpenAI | `openai` | required | Reads PDFs, Word, text and images |
+| Google Gemini | `gemini` | required | Uses Google's OpenAI-compatible API |
+| Mistral | `mistral` | required | |
+| OpenRouter (many models, one key) | `openrouter` | required, e.g. `vendor/model-name` | |
+| Anything else OpenAI-compatible: Groq, DeepSeek, Together, or a model on your own server with Ollama, vLLM or LM Studio | `custom` | required | Set `AI_BASE_URL`, e.g. `https://your-server/v1`. A server with no key: set `AI_API_KEY` to `none` |
+
+Some providers can't read PDF files directly. If coding a PDF fails with that message, hand in a Word or text version, or paste the text.
+
+The coding is demanding: one call turns a long report into dozens of linked records. Use your provider's strongest model, and check the first few batches closely before you trust a cheaper one. Older settings (`ANTHROPIC_API_KEY`, `CODER_MODEL`) still work.
 
 Until `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` are set, the workspace refuses everyone. That is deliberate.
 
@@ -57,6 +76,6 @@ Updates to the code are published on the `stable` branch of the original reposit
 ## Data and AI
 
 - Records and files are stored only in your Cloudflare account.
-- When a source is coded, or a case is checked or analysed, its text is sent to the Claude API. Under Anthropic's commercial terms, API data is not used to train models; check the current terms and whether you need zero data retention before handing in confidential testimonies.
+- When a source is coded, or a case is checked or analysed, its text is sent to the AI provider you chose. Read that provider's terms before handing in confidential testimonies: whether it trains on API data, how long it keeps it, and whether it offers zero data retention. For the most sensitive material, run a model on a server you control (`custom`).
 - Never hand in material that could put a witness at risk unless your organisation has decided this storage and processing is acceptable for it.
-- Set a monthly spend limit in the Anthropic console.
+- Set a monthly spend limit with your AI provider.

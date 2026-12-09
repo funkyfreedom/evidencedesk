@@ -502,7 +502,7 @@ export async function getDecision(env: Env, id: string) {
   return { ...d, remedies: JSON.parse(d.remedies || '[]'), findings, events };
 }
 
-// Precedents for Claude: every decision with its findings (compact). Fine for hundreds; add FTS ranking beyond that.
+// Precedents for the AI: every decision with its findings (compact). Fine for hundreds; add FTS ranking beyond that.
 export async function precedentDigest(env: Env, limit = 60) {
   const { results } = await env.DB.prepare(
     `SELECT d.id, d.body, d.reference, d.title, d.respondent, d.decision_date, d.outcome, d.summary,
@@ -571,7 +571,7 @@ export async function deleteSource(env: Env, sourceId: string, who: string) {
   return src;
 }
 
-// Stops a coding job: it won't be retried, and if Claude is still answering, the answer is thrown away.
+// Stops a coding job: it won't be retried, and if the AI is still answering, the answer is thrown away.
 export async function stopCoding(env: Env, sourceId: string, who: string) {
   await env.DB.batch([
     env.DB.prepare("UPDATE sources SET queue_status='stopped', notes=coalesce(notes,'') || ? WHERE id=? AND queue_status IN ('waiting','coding')").bind(`\nStopped by ${who}.`, sourceId),
