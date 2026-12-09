@@ -106,6 +106,7 @@ export const TOOLS = [
         jurisdiction: { type: 'string' }, admissibility: { type: 'array', items: { type: 'object', required: ['test', 'status'], properties: { test: { type: 'string' }, status: { type: 'string', enum: ['met', 'unclear', 'not_met', 'not_applicable'] }, note: { type: 'string' } } } },
         next_step: { type: 'string' } } } },
       precedents: { type: 'array', items: { type: 'object', required: ['title', 'relevance'], properties: { decision_id: { type: 'string' }, title: { type: 'string' }, relevance: { type: 'string' }, distinguish: { type: 'string', description: 'How this case differs' } } } },
+      law_cited: { type: 'array', description: 'Treaty articles from the law library that the analysis relies on', items: { type: 'object', required: ['instrument_id', 'article'], properties: { instrument_id: { type: 'string' }, article: { type: 'string', description: 'The article number only' }, quote: { type: 'string', description: 'Exact words of the article, copied word for word' }, used_for: { type: 'string' } } } },
       gaps: { type: 'array', items: { type: 'string' } },
     } },
   },

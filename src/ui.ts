@@ -86,8 +86,8 @@ nav.bottom{display:none}
 @media print{header.top,nav.bottom,footer.site,.noprint{display:none!important}main{padding:0}body{background:#fff}.card{border:0;padding:0}}
 `;
 
-const NAV = [['/', 'Home', '⌂'], ['/cases', 'Cases', '▣'], ['/upload', 'Hand in', '＋'], ['/events', 'Events', '▤'], ['/actors', 'People', '◉'], ['/decisions', 'Decisions', '§'], ['/search', 'Search', '⌕'], ['/admin', 'Admin', '⚙']];
-const BOTTOM = NAV.filter(n => n[0] !== '/decisions' && n[0] !== '/admin' && n[0] !== '/actors');
+const NAV = [['/', 'Home', '⌂'], ['/cases', 'Cases', '▣'], ['/upload', 'Hand in', '＋'], ['/events', 'Events', '▤'], ['/actors', 'People', '◉'], ['/law', 'Law', '§'], ['/search', 'Search', '⌕'], ['/admin', 'Admin', '⚙']];
+const BOTTOM = NAV.filter(n => n[0] !== '/law' && n[0] !== '/admin' && n[0] !== '/actors');
 
 // The public demo: read-only, example data, no kill switch.
 let DEMO = false;
@@ -227,6 +227,9 @@ ${a.responsibility?.length ? `<h3>Responsibility</h3><table><thead><tr><th>Who</
 ${arr(a.forums).map((f: any) => `<div class="card"><div class="row"><strong>${h(f.forum)}</strong>${tag(f.verdict, 'v-')}</div>${f.jurisdiction ? `<p style="margin:6px 0">${h(f.jurisdiction)}</p>` : ''}
 ${f.admissibility?.length ? `<ul class="elements">${arr(f.admissibility).map((t: any) => `<li>${tag(t.status, 's-')}<span><strong>${h(t.test)}</strong>${t.note ? `<br><span class="hint">${h(t.note)}</span>` : ''}</span></li>`).join('')}</ul>` : ''}
 ${f.next_step ? `<p style="margin:8px 0 0"><strong>Next step:</strong> ${h(f.next_step)}</p>` : ''}</div>`).join('')}
+${a.law_cited?.length ? `<h3>Law relied on</h3><p class="hint">Quoted from the law library that ships with this workspace. Each quote is compared with the official text.</p>${arr(a.law_cited).map((c: any) => `<div class="card"><div class="row"><strong><a href="/law/${h(c.instrument_id)}#art-${h(c.article)}">${h(c.instrument)}, article ${h(c.article)}</a></strong>${c.heading ? `<span class="hint">${h(c.heading)}</span>` : ''}</div>${c.quote ? `<blockquote>“${h(c.quote)}”</blockquote><p class="vq ${c.verified === 1 ? 'ok' : c.verified === 0 ? 'bad' : ''}">${c.verified === 1 ? 'matches the official text word for word' : c.verified === 0 ? 'not found word for word in the article: read the article itself' : 'not checked'}</p>` : ''}${c.used_for ? `<p class="hint" style="margin:4px 0 0">Used for: ${h(c.used_for)}</p>` : ''}</div>`).join('')}` : ''}
+${a.removed_law ? `<p class="hint">${h(a.removed_law)} cited article${a.removed_law > 1 ? 's were' : ' was'} removed because ${a.removed_law > 1 ? 'they are' : 'it is'} not in the law selected for this workspace or case.</p>` : ''}
+${a.law_library ? `<p class="hint">Law library used: ${a.law_library.length ? arr(a.law_library).map(h).join(', ') : 'none selected'}. <a href="/law">Change the selection</a></p>` : ''}
 ${a.removed_precedents ? `<p class="hint">${h(a.removed_precedents)} cited decision${a.removed_precedents > 1 ? 's were' : ' was'} removed because ${a.removed_precedents > 1 ? 'they are' : 'it is'} not in your database.</p>` : ''}${a.precedents?.length ? `<h3>Precedents in the database</h3>${arr(a.precedents).map((p: any) => `<div class="card"><strong>${p.decision_id ? `<a href="/decisions/${h(p.decision_id)}">${h(p.title)}</a>` : h(p.title)}</strong><p style="margin:6px 0 0">${h(p.relevance)}</p>${p.distinguish ? `<p class="hint" style="margin:4px 0 0">How this case differs: ${h(p.distinguish)}</p>` : ''}</div>`).join('')}` : ''}
 ${a.gaps?.length ? `<h3>To strengthen the legal case</h3><ol>${arr(a.gaps).map((g: string) => `<li>${h(g)}</li>`).join('')}</ol>` : ''}`;
 }

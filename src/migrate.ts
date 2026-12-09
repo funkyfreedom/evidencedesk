@@ -15,6 +15,7 @@ import m0010 from '../migrations/0010_stale.sql';
 import m0011 from '../migrations/0011_withdraw.sql';
 import m0012 from '../migrations/0012_integrity.sql';
 import m0013 from '../migrations/0013_merge_pdftext.sql';
+import m0014 from '../migrations/0014_law.sql';
 
 const MIGRATIONS: [string, string][] = [
   ['0001_init', m0001],
@@ -30,6 +31,7 @@ const MIGRATIONS: [string, string][] = [
   ['0011_withdraw', m0011],
   ['0012_integrity', m0012],
   ['0013_merge_pdftext', m0013],
+  ['0014_law', m0014],
 ];
 
 let done = false;

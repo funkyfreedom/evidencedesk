@@ -2,6 +2,7 @@ import * as D from './db';
 import type { AIEnv as Env } from './ai';
 import { codeSource, reviewCase, writeNarrative, analyseCase, PermanentError, MAX_PDF_MB, aiReady, analyseCaseGroup, writeCaseNarrative, suggestCases, recheckSource } from './ai';
 import { exportCase } from './export';
+import * as L from './law';
 import { handleMcp } from './mcp';
 import { handleApi } from './api';
 import { ensureMigrated, SCHEMA_VERSION } from './migrate';
@@ -9,7 +10,7 @@ import { currentUser, type User } from './auth';
 import { adminPage, adminPost, loadExamples, wipePage } from './admin';
 import { page, h, badge, actLabel, who, quote, checksList, networkSvg, autoNarrative, savedNarrative, faviconSvg, legalSection, findingsTable, chips, safeUrl, setDemo } from './ui';
 
-const VERSION = '0.10.0';
+const VERSION = '0.11.0';
 
 // Security headers on every response
 function secure(res: Response, isPublicAsset = false) {
@@ -198,6 +199,21 @@ export default {
         if (req.method === 'POST' && !u.admin) return refuse('Reviewers only', 'Only an administrator can approve or reject a batch.', 403);
         return req.method === 'POST' ? batchDecide(req, env, m[1], user) : batchPage(env, m[1], org, u.admin);
       }
+      if (p === '/law') {
+        if (req.method === 'POST') {
+          if (!u.admin) return refuse('Administrators only', 'Only an administrator can change which law this workspace uses.', 403);
+          await L.setSelection(env, (await req.formData()).getAll('on').map(String), user);
+          return Response.redirect(new URL('/law?msg=lawsaved', req.url).toString(), 303);
+        }
+        return lawPage(env, org, u.admin, url.searchParams.get('msg'));
+      }
+      if ((m = p.match(/^\/law\/([\w-]+)$/))) return instrumentPage(m[1], org);
+      if ((m = p.match(/^\/cases\/([\w]+)\/law$/)) && req.method === 'POST') {
+        if (!u.admin) return refuse('Administrators only', 'Only an administrator can change which law applies to a case.', 403);
+        const f = await req.formData();
+        await L.setCaseSelection(env, m[1], f.get('reset') === '1' ? [] : f.getAll('on').map(String), user);
+        return Response.redirect(new URL(`/cases/${m[1]}?msg=lawsaved#legal`, req.url).toString(), 303);
+      }
       if (p === '/actors') return actorsList(env, org);
       if (p === '/decisions') return decisionsList(env, org);
       if ((m = p.match(/^\/decisions\/([\w]+)$/))) return decisionPage(env, m[1], org);
@@ -229,6 +245,7 @@ const MSG: Record<string, string> = {
   recheck: 'Checking the quotes against the file. For a PDF this takes up to a minute: reload this page to see the result.',
   merged: 'Merged. Every role the other entry had is now here, its name is kept below, and the merge is in the activity log. You can undo it on this page.',
   unmerged: 'Separated again. Each entry has its own roles back.',
+  lawsaved: 'Saved. Legal analyses written from now on use this selection. Earlier ones keep the law they were written with.',
   nokey: 'No AI is connected yet. Add your AI provider\'s key as the Cloudflare secret AI_API_KEY (see Admin for the settings).',
 };
 const delForm = (id: string) => `<details class="del" style="display:inline-block;margin-left:6px"><summary class="btn ghost" style="display:inline-block">Delete</summary><form method="post" action="/sources/${id}/delete" style="margin-top:6px"><span class="hint">Deletes the file and anything coded from it. This can't be undone.</span><br><button class="btn bad">Yes, delete it</button></form></details>`;
@@ -397,6 +414,7 @@ async function caseGroupPage(env: Env, id: string, org: string, admin = false, m
   const others = (await D.listEvents(env) as any[]).filter(e => !events.some((x: any) => x.id === e.id));
   const legal = await D.latestCaseLegalAnalysis(env, id);
   const narrative = await D.latestCaseNarrative(env, id);
+  const lawSel = await L.caseSelection(env, id);
   const files = await D.caseFiles(env, id);
   // Every act across the case, in date order, labelled with its event
   const acts = files.flatMap((f: any) => f.acts.map((a: any) => ({ ...a, event_title: f.event.title, event_id: f.event.id })))
@@ -438,6 +456,8 @@ ${events.length ? `<form method="post" action="/cases/${c.id}/narrative" class="
 ${checksList(checks)}
 
 <h2 id="legal">Legal analysis of the whole case</h2>
+<p class="hint">Law applied to this case: <strong>${lawSel.ids.size ? L.LAW.filter(i => lawSel.ids.has(i.id)).map(i => h(i.short)).join(', ') : 'none selected'}</strong> ${lawSel.own ? '(chosen for this case)' : '(the workspace selection)'}. The analysis quotes only these, plus the decisions in your library. <a href="/law">See the law library</a></p>
+${admin ? `<details class="noprint card" style="margin:8px 0 14px"><summary><strong>Choose the law for this case</strong></summary><form method="post" action="/cases/${c.id}/law">${lawChecks(lawSel.ids)}<p class="row"><button class="btn">Use these for this case</button><button class="btn ghost" name="reset" value="1">Go back to the workspace selection</button></p></form></details>` : ''}
 <p class="hint">The AI reads every event together. That's where patterns show: a widespread or systematic attack, the same unit or commander across incidents, which events support which charge. Each event also has its own, act-by-act analysis on its page.</p>
 ${events.length ? `<form method="post" action="/cases/${c.id}/legal" class="row noprint" style="margin:0 0 10px"><label for="lforum" style="margin:0">Focus</label><select id="lforum" name="forum" style="width:auto"><option value="">All realistic forums</option><option>International Criminal Court</option><option>African Commission on Human and Peoples\' Rights</option><option>African Court on Human and Peoples\' Rights</option><option>UN special procedures</option><option>National courts</option><option>Universal jurisdiction</option></select><button class="btn">${legal ? 'Run again' : 'Build the case analysis'}</button></form>` : '<p class="hint">Add events first.</p>'}
 ${legal ? legalSection(legal) : ''}
@@ -633,7 +653,7 @@ function helpPage(org: string, twoPerson: boolean) {
 <li><strong>Hand in sources</strong> for it: testimonies, reports, links. Say what the person consented to and how the material reached you. Each file gets a fingerprint.</li>
 <li><strong>Code it.</strong> Press "Code now" and the AI proposes events, acts and people, with the exact quotes.</li>
 <li><strong>Review.</strong> Open the draft under "Waiting for review". Untick what the source doesn't support and approve the rest. Nothing counts until this step.${twoPerson ? ' Here a second person approves: you can\'t approve a source you handed in yourself.' : ''}</li>
-<li><strong>Read the case:</strong> map, timeline, narrative, what's missing and the legal analysis.</li>
+<li><strong>Read the case:</strong> map, timeline, narrative, what's missing and the legal analysis. Under Law, tick the treaties your work rests on: the analysis quotes only those.</li>
 <li><strong>Export</strong> the case as a ZIP for a lawyer, with the originals, fingerprints and the activity log.</li></ol></div>
 <div class="card"><h2 style="margin-top:0">Correcting things</h2><ul>
 <li><strong>A fact is wrong because the source is thin:</strong> hand in more evidence. Facts can't be typed in or edited.</li>
@@ -671,6 +691,40 @@ async function file(env: Env, key: string) {
     'content-disposition': `${inline ? 'inline' : 'attachment'}; filename="${name}"`,
     'content-security-policy': "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:",
   } });
+}
+
+// One tick box per instrument, grouped by family, each with where its text comes from
+function lawChecks(on: Set<string>, disabled = false) {
+  const fams = [...new Set(L.LAW.map(i => i.family))];
+  return fams.map(f => `<fieldset style="border:0;padding:0;margin:14px 0 0"><legend style="font-weight:700;margin-bottom:4px">${h(f)}</legend>${L.LAW.filter(i => i.family === f).map(i => `<label style="display:flex;gap:10px;align-items:flex-start;font-weight:400;margin:8px 0"><input type="checkbox" name="on" value="${h(i.id)}" ${on.has(i.id) ? 'checked' : ''} ${disabled ? 'disabled' : ''} style="width:auto;margin-top:5px"><span><a href="/law/${h(i.id)}">${h(i.title)}</a> <span class="hint">(${i.year}) · ${i.articles.filter(a => a.n !== 'Preamble').length} articles · text from ${h(i.publisher)}</span></span></label>`).join('')}</fieldset>`).join('');
+}
+async function lawPage(env: Env, org: string, admin = false, msg?: string | null) {
+  const on = await L.selection(env);
+  const decisions = await D.listDecisions(env) as any[];
+  return page('Law', `${notice(msg)}<h1>Law library</h1>
+<p class="sub">The treaties below come with Evidence Desk, article by article. Tick the ones your work rests on. A legal analysis may quote only the ticked treaties and the decisions in your own library, and every quote is compared with the official text.</p>
+<form method="post" class="card">${lawChecks(on, !admin)}
+${admin ? '<p style="margin-top:16px"><button class="btn">Save the selection</button></p>' : '<p class="hint" style="margin-top:14px">An administrator chooses the selection.</p>'}</form>
+<div class="card"><h2 style="margin-top:0">Where the texts come from</h2>
+<p>Each text was downloaded from the official publisher named next to it and split into articles by a script. Nothing was typed or edited by hand. Open a treaty to see its source link, the date it was retrieved and the fingerprint of the downloaded page. This edition of the library was built on ${h(L.LAW_BUILT)}.</p>
+<p class="hint">Not in the library: which States have ratified what (check the treaty body's own page), national laws, and case law. Add decisions and local jurisprudence yourself, below.</p></div>
+<h2>Your own decisions and case law</h2>
+<p>${decisions.length ? `${decisions.length} decision${decisions.length > 1 ? 's' : ''} in your library.` : 'None yet.'} Hand in a decision of a court or treaty body as a file or a link, and the AI codes it as a precedent, finding by finding.</p>
+<p><a class="btn ghost" href="/decisions">See your decisions</a> <a class="btn ghost" href="/upload">Hand one in</a></p>`, '/law', org);
+}
+function instrumentPage(id: string, org: string) {
+  const i = L.instrument(id);
+  if (!i) return page('Not found', '<h1>Not in the law library</h1><p><a href="/law">Back to the law library</a></p>', '/law', org);
+  let part = '';
+  return page(i.short, `<p class="hint"><a href="/law">Law library</a> / ${h(i.short)}</p><h1>${h(i.title)}</h1>
+<div class="card"><table><tbody>
+<tr><td>Adopted</td><td>${i.year}</td></tr>
+<tr><td>Text from</td><td>${h(i.publisher)}</td></tr>
+<tr><td>Official page</td><td><a href="${h(safeUrl(i.source_url))}" rel="noopener noreferrer">${h(i.source_url)}</a></td></tr>
+<tr><td>Retrieved</td><td>${h(i.retrieved)}</td></tr>
+<tr><td>Fingerprint of the downloaded page (SHA-256)</td><td><code style="word-break:break-all">${h(i.sha256)}</code></td></tr>
+</tbody></table><p class="hint">The text below is as published on that page on that date, split into articles by a script. For anything you file, check the official page: it prevails. Whether a State is bound depends on ratification, which is not recorded here.</p></div>
+${i.articles.map(a => `${a.part && a.part !== part ? `<h2>${h(part = a.part)}</h2>` : ''}<section id="art-${h(a.n)}" style="scroll-margin-top:80px"><h3>${a.n === 'Preamble' ? 'Preamble' : `Article ${h(a.n)}`}${a.heading ? `: ${h(a.heading)}` : ''}</h3>${a.text.split('\n').map(t => `<p>${h(t)}</p>`).join('')}</section>`).join('')}`, '/law', org);
 }
 
 async function decisionsList(env: Env, org: string) {
