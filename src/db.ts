@@ -388,6 +388,7 @@ export async function setCaseEvent(env: Env, caseId: string, eventId: string, ad
 export async function deleteCase(env: Env, caseId: string, who: string) {
   await env.DB.batch([
     env.DB.prepare('DELETE FROM case_events WHERE case_id=?').bind(caseId),
+    env.DB.prepare('DELETE FROM case_legal_analyses WHERE case_id=?').bind(caseId),
     env.DB.prepare('UPDATE sources SET case_id=NULL WHERE case_id=?').bind(caseId),
     env.DB.prepare('DELETE FROM cases WHERE id=?').bind(caseId),
     env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id) VALUES (?,?,?,?,?)').bind(who, 'web', 'delete', 'case', caseId),
@@ -519,6 +520,20 @@ export async function saveLegalAnalysis(env: Env, a: any, who: string, via: stri
     env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id) VALUES (?,?,?,?,?)').bind(who, via, 'legal_analysis', 'event', event_id),
   ]);
   return { analysis_id: id };
+}
+
+export async function saveCaseLegalAnalysis(env: Env, caseId: string, a: any, who: string, via: string) {
+  const id = newId('law');
+  const { event_id, ...analysis } = a;
+  await env.DB.batch([
+    env.DB.prepare('INSERT INTO case_legal_analyses (id,case_id,analysis,created_by,via) VALUES (?,?,?,?,?)').bind(id, caseId, JSON.stringify(analysis), who, via),
+    env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id) VALUES (?,?,?,?,?)').bind(who, via, 'legal_analysis', 'case', caseId),
+  ]);
+  return { analysis_id: id };
+}
+export async function latestCaseLegalAnalysis(env: Env, caseId: string) {
+  const r = await env.DB.prepare('SELECT * FROM case_legal_analyses WHERE case_id=? ORDER BY created_at DESC LIMIT 1').bind(caseId).first<any>();
+  return r ? { ...r, analysis: JSON.parse(r.analysis) } : null;
 }
 
 export async function latestLegalAnalysis(env: Env, eventId: string) {

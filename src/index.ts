@@ -1,6 +1,6 @@
 import * as D from './db';
 import type { AIEnv as Env } from './ai';
-import { codeSource, reviewCase, writeNarrative, analyseCase, PermanentError, MAX_PDF_MB, aiReady } from './ai';
+import { codeSource, reviewCase, writeNarrative, analyseCase, PermanentError, MAX_PDF_MB, aiReady, analyseCaseGroup } from './ai';
 import { handleMcp } from './mcp';
 import { handleApi } from './api';
 import { ensureMigrated, SCHEMA_VERSION } from './migrate';
@@ -8,7 +8,7 @@ import { currentUser, type User } from './auth';
 import { adminPage, adminPost, loadExamples, wipePage } from './admin';
 import { page, h, badge, actLabel, who, quote, checksList, networkSvg, autoNarrative, savedNarrative, faviconSvg, legalSection, findingsTable, chips } from './ui';
 
-const VERSION = '0.4.0';
+const VERSION = '0.5.0';
 
 // Security headers on every response
 function secure(res: Response, isPublicAsset = false) {
@@ -46,6 +46,7 @@ export default {
         if (j.job === 'review') await reviewCase(env, j.id, j.forum);
         if (j.job === 'narrative') await writeNarrative(env, j.id);
         if (j.job === 'legal') await analyseCase(env, j.id, j.forum);
+        if (j.job === 'case_legal') await analyseCaseGroup(env, j.id, j.forum);
         msg.ack();
       } catch (e: any) {
         console.error(`Job ${j.job} ${j.id} failed: ${e?.message}`);
@@ -97,7 +98,8 @@ export default {
         if (cid) await D.setCaseEvent(env, cid, m[1], f.get('remove') !== '1', user);
         return Response.redirect(new URL(String(f.get('back') || `/events/${m[1]}`), req.url).toString(), 303);
       }
-      if ((m = p.match(/^\/cases\/([\w]+)$/))) return caseGroupPage(env, m[1], org, u.admin);
+      if ((m = p.match(/^\/cases\/([\w]+)\/legal$/)) && req.method === 'POST') return enqueue(req, env, { job: 'case_legal', id: m[1], forum: String((await req.formData()).get('forum') || '') }, `/cases/${m[1]}?msg=legal`);
+      if ((m = p.match(/^\/cases\/([\w]+)$/))) return caseGroupPage(env, m[1], org, u.admin, url.searchParams.get('msg'));
       if ((m = p.match(/^\/cases\/([\w]+)\/delete$/)) && req.method === 'POST') {
         if (!u.admin) return refuse('Administrators only', 'Only an administrator can delete a case.', 403);
         await D.deleteCase(env, m[1], user); return Response.redirect(new URL('/cases', req.url).toString(), 303);
@@ -141,7 +143,7 @@ const MSG: Record<string, string> = {
   wiped: 'Everything has been deleted. The workspace is empty.',
   review: 'The AI is checking this case. Refresh in a minute to see the legal review.',
   narrative: 'The AI is writing the court narrative. Refresh in a minute.',
-  legal: 'The AI is building the legal analysis. Refresh in a minute or two.',
+  legal: 'The AI is building the legal analysis. Refresh in a minute or two (a few minutes for a large case).',
   nokey: 'No AI is connected yet. Add your AI provider\'s key as the Cloudflare secret AI_API_KEY (see Admin for the settings).',
 };
 const delForm = (id: string) => `<details class="del" style="display:inline-block;margin-left:6px"><summary class="btn ghost" style="display:inline-block">Delete</summary><form method="post" action="/sources/${id}/delete" style="margin-top:6px"><span class="hint">Deletes the file and anything coded from it. This can't be undone.</span><br><button class="btn bad">Yes, delete it</button></form></details>`;
@@ -192,17 +194,22 @@ ${cases.length ? `<table><thead><tr><th>Case</th><th>Events</th><th>Sources</th>
 </form>`, '/cases', org);
 }
 
-async function caseGroupPage(env: Env, id: string, org: string, admin = false) {
+async function caseGroupPage(env: Env, id: string, org: string, admin = false, msg?: string | null) {
   const g = await D.getCase(env, id);
   if (!g) return page('Not found', '<h1>Case not found</h1>', '/cases', org);
   const { case: c, events, sources, people } = g as any;
   const others = (await D.listEvents(env) as any[]).filter(e => !events.some((x: any) => x.id === e.id));
-  return page(c.title, `<p class="hint"><a href="/cases">Cases</a> / ${h(c.title)}</p>
+  const legal = await D.latestCaseLegalAnalysis(env, id);
+  return page(c.title, `${notice(msg)}<p class="hint noprint"><a href="/cases">Cases</a> / ${h(c.title)}</p>
 <h1>${h(c.title)}</h1>${c.description ? `<p class="sub">${h(c.description)}</p>` : ''}
 <div class="grid"><div class="stat"><b>${events.length}</b><span>Events</span></div><div class="stat"><b>${events.reduce((n: number, e: any) => n + e.acts, 0)}</b><span>Acts</span></div><div class="stat"><b>${people.length}</b><span>People and groups</span></div><div class="stat"><b>${sources.length}</b><span>Sources</span></div></div>
 <p class="row"><a class="btn" href="/upload?case=${c.id}">Hand in sources for this case</a><span class="hint">The AI links new testimonies to the events already here, so 5 accounts of one massacre stay one event.</span></p>
 <h2>Events</h2>${eventsTable(events, { removeFrom: c.id })}
 ${others.length ? `<form method="post" action="/events/${others[0].id}/cases" class="row" onsubmit="this.action='/events/'+this.querySelector('[name=ev]').value+'/cases'" style="margin-top:12px"><input type="hidden" name="case_id" value="${c.id}"><input type="hidden" name="back" value="/cases/${c.id}"><label for="ev" style="margin:0">Add an event</label><select id="ev" name="ev" style="width:auto;max-width:100%">${others.map(e => `<option value="${e.id}">${h(e.title)}</option>`).join('')}</select><button class="btn ghost">Add</button></form>` : ''}
+<h2 id="legal">Legal analysis of the whole case</h2>
+<p class="hint">The AI reads every event in this case together. That's where patterns show: a widespread or systematic attack, the same unit or commander across incidents. Each event also has its own analysis on its page.</p>
+${events.length ? `<form method="post" action="/cases/${c.id}/legal" class="row noprint" style="margin:0 0 10px"><label for="lforum" style="margin:0">Focus</label><select id="lforum" name="forum" style="width:auto"><option value="">All realistic forums</option><option>International Criminal Court</option><option>African Commission on Human and Peoples' Rights</option><option>African Court on Human and Peoples' Rights</option><option>UN special procedures</option><option>National courts</option><option>Universal jurisdiction</option></select><button class="btn">${legal ? 'Run again' : 'Build the case analysis'}</button><a href="javascript:print()">Print or save as PDF</a></form>` : '<p class="hint">Add events first.</p>'}
+${legal ? legalSection(legal) : ''}
 <h2>Sources</h2>
 ${sources.length ? `<table><thead><tr><th>Source</th><th>Type</th><th>Status</th></tr></thead><tbody>${sources.map((s: any) => `<tr><td>${h(s.title)}</td><td>${h(String(s.kind || '').replace(/_/g, ' '))}</td><td>${badge(s.queue_status || 'coded')}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No sources yet.</p>'}
 <h2>People and groups</h2>

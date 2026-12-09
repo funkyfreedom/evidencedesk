@@ -246,3 +246,18 @@ export async function analyseCase(env: AIEnv, eventId: string, forum?: string) {
   input.event_id = eventId;
   return D.saveLegalAnalysis(env, input, 'legal-analyst', `ai:${aiConfig(env).label}`);
 }
+
+// 4b. Legal analysis of a whole case: all its events read together
+export async function analyseCaseGroup(env: AIEnv, caseId: string, forum?: string) {
+  const g: any = await D.getCase(env, caseId);
+  if (!g) throw new PermanentError('Case not found');
+  if (!g.events.length) throw new PermanentError('This case has no events yet.');
+  const files: any[] = [];
+  for (const e of g.events.slice(0, 60)) { const cf = await D.getCaseFile(env, e.id); if (cf) files.push(cf); }
+  let payload = JSON.stringify(files);
+  // Keep very large cases within reach: shorten quotes first
+  if (payload.length > 350000) payload = JSON.stringify(files, (k, v) => (k === 'quote' && typeof v === 'string' && v.length > 240) ? v.slice(0, 240) + '…' : v);
+  const precedents = await D.precedentDigest(env);
+  const { input } = await callAI(env, LEGAL_RULES, [{ type: 'text', text: `THIS IS A WHOLE CASE: "${g.case.title}"${g.case.description ? ` (${g.case.description})` : ''}, made of ${files.length} events. Their case files:\n${payload}\n\nAnalyse the events together, not one by one. Look for what only shows across events: patterns (widespread or systematic attacks, a policy), the same units, commanders or chain of command across incidents, and which events support which charge. In each qualification, name the events it rests on in "acts". In facts_summary, summarise the case as a whole.\n\nDECISIONS IN THE DATABASE (the only precedents you may cite):\n${JSON.stringify(precedents)}\n\n${forum ? `The user is most interested in: ${forum}.\n` : ''}Save the analysis with save_legal_analysis, event_id "${caseId}".` }], 'save_legal_analysis', 24000);
+  return D.saveCaseLegalAnalysis(env, caseId, input, 'legal-analyst', `ai:${aiConfig(env).label}`);
+}

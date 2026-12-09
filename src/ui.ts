@@ -197,21 +197,22 @@ export function savedNarrative(n: any) {
 const pretty = (v: string) => String(v || '').replace(/_/g, ' ');
 const tag = (v: string, prefix: string) => v ? `<span class="badge ${prefix}${h(v)}">${h(pretty(v))}</span>` : '';
 
+const arr = (x: any): any[] => Array.isArray(x) ? x : x == null || x === '' ? [] : [x];
 export function legalSection(la: any) {
   if (!la) return '<p class="hint">No legal analysis yet.</p>';
   const a = la.analysis;
   return `<div class="warnbox"><strong>Draft for a lawyer, not legal advice.</strong> Check every qualification, forum and admissibility point with counsel before anything is filed.</div>
 <div class="card"><h3 style="margin-top:0">Facts</h3><p>${h(a.facts_summary)}</p>${a.context ? `<h3>Context</h3><p>${h(a.context)}</p>` : ''}<p class="hint">Prepared by ${h(la.created_by)} via ${h(la.via)} · ${h(la.created_at)}</p></div>
 <h3>Legal qualification</h3>
-${(a.qualifications || []).map((q: any) => `<div class="card"><div class="row"><strong>${h(q.qualification)}</strong><span class="badge">${h(q.instrument)}, ${h(q.provision)}</span></div><p class="hint" style="margin:2px 0 0">${h(q.acts)}</p>
-<ul class="elements">${(q.elements || []).map((e: any) => `<li>${tag(e.status, 's-')}<span><strong>${h(e.element)}</strong>${e.basis ? `<br><span class="hint">${h(e.basis)}</span>` : ''}</span></li>`).join('')}</ul></div>`).join('')}
-${a.responsibility?.length ? `<h3>Responsibility</h3><table><thead><tr><th>Who</th><th>Type</th><th>Status</th><th>Basis</th></tr></thead><tbody>${a.responsibility.map((r: any) => `<tr><td>${h(r.subject)}</td><td>${h(pretty(r.type))}</td><td>${tag(r.status, 'r-')}</td><td>${h(r.basis || '')}</td></tr>`).join('')}</tbody></table>` : ''}
+${arr(a.qualifications).map((q: any) => `<div class="card"><div class="row"><strong>${h(q.qualification)}</strong><span class="badge">${h(q.instrument)}, ${h(q.provision)}</span></div><p class="hint" style="margin:2px 0 0">${h(q.acts)}</p>
+<ul class="elements">${arr(q.elements).map((e: any) => `<li>${tag(e.status, 's-')}<span><strong>${h(e.element)}</strong>${e.basis ? `<br><span class="hint">${h(e.basis)}</span>` : ''}</span></li>`).join('')}</ul></div>`).join('')}
+${a.responsibility?.length ? `<h3>Responsibility</h3><table><thead><tr><th>Who</th><th>Type</th><th>Status</th><th>Basis</th></tr></thead><tbody>${arr(a.responsibility).map((r: any) => `<tr><td>${h(r.subject)}</td><td>${h(pretty(r.type))}</td><td>${tag(r.status, 'r-')}</td><td>${h(r.basis || '')}</td></tr>`).join('')}</tbody></table>` : ''}
 <h3>Where it could go</h3>
-${(a.forums || []).map((f: any) => `<div class="card"><div class="row"><strong>${h(f.forum)}</strong>${tag(f.verdict, 'v-')}</div>${f.jurisdiction ? `<p style="margin:6px 0">${h(f.jurisdiction)}</p>` : ''}
-${f.admissibility?.length ? `<ul class="elements">${f.admissibility.map((t: any) => `<li>${tag(t.status, 's-')}<span><strong>${h(t.test)}</strong>${t.note ? `<br><span class="hint">${h(t.note)}</span>` : ''}</span></li>`).join('')}</ul>` : ''}
+${arr(a.forums).map((f: any) => `<div class="card"><div class="row"><strong>${h(f.forum)}</strong>${tag(f.verdict, 'v-')}</div>${f.jurisdiction ? `<p style="margin:6px 0">${h(f.jurisdiction)}</p>` : ''}
+${f.admissibility?.length ? `<ul class="elements">${arr(f.admissibility).map((t: any) => `<li>${tag(t.status, 's-')}<span><strong>${h(t.test)}</strong>${t.note ? `<br><span class="hint">${h(t.note)}</span>` : ''}</span></li>`).join('')}</ul>` : ''}
 ${f.next_step ? `<p style="margin:8px 0 0"><strong>Next step:</strong> ${h(f.next_step)}</p>` : ''}</div>`).join('')}
-${a.precedents?.length ? `<h3>Precedents in the database</h3>${a.precedents.map((p: any) => `<div class="card"><strong>${p.decision_id ? `<a href="/decisions/${h(p.decision_id)}">${h(p.title)}</a>` : h(p.title)}</strong><p style="margin:6px 0 0">${h(p.relevance)}</p>${p.distinguish ? `<p class="hint" style="margin:4px 0 0">How this case differs: ${h(p.distinguish)}</p>` : ''}</div>`).join('')}` : ''}
-${a.gaps?.length ? `<h3>To strengthen the legal case</h3><ol>${a.gaps.map((g: string) => `<li>${h(g)}</li>`).join('')}</ol>` : ''}`;
+${a.precedents?.length ? `<h3>Precedents in the database</h3>${arr(a.precedents).map((p: any) => `<div class="card"><strong>${p.decision_id ? `<a href="/decisions/${h(p.decision_id)}">${h(p.title)}</a>` : h(p.title)}</strong><p style="margin:6px 0 0">${h(p.relevance)}</p>${p.distinguish ? `<p class="hint" style="margin:4px 0 0">How this case differs: ${h(p.distinguish)}</p>` : ''}</div>`).join('')}` : ''}
+${a.gaps?.length ? `<h3>To strengthen the legal case</h3><ol>${arr(a.gaps).map((g: string) => `<li>${h(g)}</li>`).join('')}</ol>` : ''}`;
 }
 
 export function findingsTable(findings: any[]) {
