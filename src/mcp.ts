@@ -8,6 +8,21 @@ const ev = { type: 'array', items: { type: 'object', required: ['quote'], proper
 } } };
 
 export const TOOLS = [
+  {
+    name: 'suggest_cases',
+    description: 'Propose how to group events into cases. Each group either joins an existing case (case_id) or is a new case (title). A person reviews the proposal before anything changes.',
+    inputSchema: { type: 'object', required: ['groups'], properties: {
+      groups: { type: 'array', items: { type: 'object', required: ['title', 'event_ids', 'reason'], properties: {
+        case_id: { type: 'string', description: 'Id of an existing case these events belong in. Leave out for a new case.' },
+        title: { type: 'string', description: 'Case name: place and period or the subject, e.g. "Goma, February 2025" or "Detention in El Fasher, 2024"' },
+        description: { type: 'string', description: 'One line on what the case covers' },
+        country: { type: 'string' }, period: { type: 'string' },
+        event_ids: { type: 'array', items: { type: 'string' } },
+        reason: { type: 'string', description: 'One or two sentences: what ties these events together (place, period, perpetrators, victims, pattern)' },
+      } } },
+      left_out: { type: 'array', items: { type: 'object', properties: { event_id: { type: 'string' }, reason: { type: 'string' } } }, description: 'Events that fit no group, with why' },
+    } },
+  },
   { name: 'get_vocabulary', description: 'List the act types and roles to use when coding. Call before ingest_batch.', inputSchema: { type: 'object', properties: {} } },
   { name: 'search', description: 'Full-text search across events, acts, actors and sources.', inputSchema: { type: 'object', required: ['query'], properties: { query: { type: 'string' } } } },
   { name: 'find_actor', description: 'Find existing actors that may match a name, to avoid duplicates. Use existing_id in ingest_batch for a match.', inputSchema: { type: 'object', required: ['name'], properties: { name: { type: 'string' } } } },

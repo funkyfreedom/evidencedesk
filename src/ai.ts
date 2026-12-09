@@ -272,3 +272,21 @@ export async function writeCaseNarrative(env: AIEnv, caseId: string) {
   const { input } = await callAI(env, REVIEW_RULES, [{ type: 'text', text: `THIS IS A WHOLE CASE: "${g.case.title}"${g.case.description ? ` (${g.case.description})` : ''}, made of ${files.length} events. Their case files:\n${payload}\n\nWrite one court narrative for the whole case, following the "Court narrative" rules: tell the events in date order as one account, use a short heading or opening sentence for each event, and end with what is not yet established across the case. Save it with save_narrative, event_id "${caseId}", audience "court".` }], 'save_narrative', 16000);
   return D.saveCaseNarrative(env, caseId, input, 'narrative-writer', `ai:${aiConfig(env).label}`);
 }
+
+// 5. Suggest how to group events into cases, by what ties them together
+const GROUPING_RULES = `You help a human rights documentation team organise its records. An EVENT is one incident with a time and place. A CASE groups events into one investigation, dossier or litigation file.
+
+Group events that belong to the same investigation: the same place or area and a close period, the same perpetrators or unit, the same victims or community, or one pattern (a campaign of killings, a wave of arrests, one siege). Prefer a few meaningful cases to many tiny ones, but don't force unrelated events together: a group of one is fine when an event clearly stands apart, and an event that fits nothing goes in left_out.
+
+When events clearly belong in an existing case, use its case_id instead of making a new case. Name new cases plainly, by place and period or by subject. Only use event ids from the list. Never invent facts: the reason must rest on what the list shows.`;
+
+export async function suggestCases(env: AIEnv, scope: 'unsorted' | 'all') {
+  const events = await D.eventsDigest(env, scope);
+  if (!events.length) throw new PermanentError(scope === 'unsorted' ? 'Every event is already in a case.' : 'There are no events yet.');
+  const cases = (await D.listCases(env)).map((c: any) => ({ id: c.id, title: c.title, description: c.description, country: c.country, period: c.period, events: c.events }));
+  const { input } = await callAI(env, GROUPING_RULES, [{ type: 'text', text: `EXISTING CASES:\n${JSON.stringify(cases)}\n\nEVENTS TO GROUP (${scope === 'all' ? 'all events; in_cases shows where an event already sits, and an event may join more than one case' : 'events in no case yet'}):\n${JSON.stringify(events)}\n\nPropose the grouping with one suggest_cases call.` }], 'suggest_cases', 8000);
+  const known = new Set(events.map((e: any) => e.id)), caseIds = new Set(cases.map((c: any) => c.id));
+  const arr = (x: any) => Array.isArray(x) ? x : [];
+  input.groups = arr(input.groups).map((g: any) => ({ ...g, case_id: caseIds.has(g.case_id) ? g.case_id : undefined, event_ids: arr(g.event_ids).filter((id: string) => known.has(id)) })).filter((g: any) => g.event_ids.length);
+  return D.saveCaseSuggestion(env, scope, input, 'case-grouper', `ai:${aiConfig(env).label}`);
+}

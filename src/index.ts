@@ -1,6 +1,6 @@
 import * as D from './db';
 import type { AIEnv as Env } from './ai';
-import { codeSource, reviewCase, writeNarrative, analyseCase, PermanentError, MAX_PDF_MB, aiReady, analyseCaseGroup, writeCaseNarrative } from './ai';
+import { codeSource, reviewCase, writeNarrative, analyseCase, PermanentError, MAX_PDF_MB, aiReady, analyseCaseGroup, writeCaseNarrative, suggestCases } from './ai';
 import { handleMcp } from './mcp';
 import { handleApi } from './api';
 import { ensureMigrated, SCHEMA_VERSION } from './migrate';
@@ -8,7 +8,7 @@ import { currentUser, type User } from './auth';
 import { adminPage, adminPost, loadExamples, wipePage } from './admin';
 import { page, h, badge, actLabel, who, quote, checksList, networkSvg, autoNarrative, savedNarrative, faviconSvg, legalSection, findingsTable, chips } from './ui';
 
-const VERSION = '0.6.0';
+const VERSION = '0.7.0';
 
 // Security headers on every response
 function secure(res: Response, isPublicAsset = false) {
@@ -48,6 +48,7 @@ export default {
         if (j.job === 'legal') await analyseCase(env, j.id, j.forum);
         if (j.job === 'case_legal') await analyseCaseGroup(env, j.id, j.forum);
         if (j.job === 'case_narrative') await writeCaseNarrative(env, j.id);
+        if (j.job === 'suggest_cases') await suggestCases(env, j.id === 'all' ? 'all' : 'unsorted');
         msg.ack();
       } catch (e: any) {
         console.error(`Job ${j.job} ${j.id} failed: ${e?.message}`);
@@ -99,6 +100,12 @@ export default {
         if (cid) await D.setCaseEvent(env, cid, m[1], f.get('remove') !== '1', user);
         return Response.redirect(new URL(String(f.get('back') || `/events/${m[1]}`), req.url).toString(), 303);
       }
+      if (p === '/cases/suggest') {
+        if (req.method === 'POST') { const f = await req.formData().catch(() => new FormData()); return enqueue(req, env, { job: 'suggest_cases', id: f.get('scope') === 'all' ? 'all' : 'unsorted' }, '/cases/suggest?msg=suggest'); }
+        return suggestPage(env, org, url.searchParams.get('msg'));
+      }
+      if (p === '/cases/suggest/apply' && req.method === 'POST') return suggestApply(req, env, user);
+      if (p === '/cases/suggest/dismiss' && req.method === 'POST') { const f = await req.formData(); await D.closeCaseSuggestion(env, String(f.get('sid')), 'dismissed'); return Response.redirect(new URL('/cases#unsorted', req.url).toString(), 303); }
       if ((m = p.match(/^\/cases\/([\w]+)\/narrative$/)) && req.method === 'POST') return enqueue(req, env, { job: 'case_narrative', id: m[1] }, `/cases/${m[1]}?msg=narrative#narrative`);
       if ((m = p.match(/^\/cases\/([\w]+)\/edit$/)) && req.method === 'POST') { const f = await req.formData(); await D.updateCase(env, m[1], { title: String(f.get('title') || 'Untitled case').slice(0, 200), description: String(f.get('description') || '').slice(0, 2000), country: String(f.get('country') || '').slice(0, 120), period: String(f.get('period') || '').slice(0, 120) }, user); return Response.redirect(new URL(`/cases/${m[1]}`, req.url).toString(), 303); }
       if ((m = p.match(/^\/sources\/([\w]+)\/case$/)) && req.method === 'POST') {
@@ -150,6 +157,7 @@ const MSG: Record<string, string> = {
   stopped: 'Stopped. Nothing from this job will be saved. If the AI was already answering, that answer still counts toward your API bill.',
   deleted: 'Deleted, with its file and everything coded from it.',
   wiped: 'Everything has been deleted. The workspace is empty.',
+  suggest: 'The AI is reading your events and working out how they group. Reload in a minute or two.',
   review: 'The AI is checking this case. Refresh in a minute to see the legal review.',
   narrative: 'The AI is writing the narrative. Refresh in a minute or two.',
   legal: 'The AI is building the legal analysis. Refresh in a minute or two (a few minutes for a large case).',
@@ -194,15 +202,58 @@ function eventsTable(events: any[], opts: { removeFrom?: string } = {}) {
 
 const caseSelect = (cases: any[], selected?: string | null, none = 'No case') => `<select name="case_id" id="case_id" onchange="var n=document.getElementById('newcase');if(n)n.hidden=this.value!=='__new'"><option value="">${none}</option>${cases.map(c => `<option value="${c.id}"${c.id === selected ? ' selected' : ''}>${h(c.title)}</option>`).join('')}<option value="__new">New case…</option></select><div id="newcase" hidden><label for="new_case">Name of the new case</label><input id="new_case" name="new_case" placeholder="e.g. Goma, February 2025"></div>`;
 
+async function suggestPage(env: Env, org: string, msg?: string | null) {
+  const sug = await D.pendingCaseSuggestion(env);
+  if (!sug) return page('Group events into cases', `${notice(msg)}<p class="hint"><a href="/cases">Cases</a> / Grouping</p><h1>Group events into cases</h1><p>${msg === 'suggest' ? 'Working on it.' : 'No proposal waiting.'} <a href="/cases/suggest">Reload</a> · <a href="/cases#unsorted">Back to Cases</a></p>`, '/cases', org);
+  const ids = sug.payload.groups.flatMap((g: any) => g.event_ids);
+  const evs = new Map<string, any>();
+  for (const e of await D.listEvents(env) as any[]) if (ids.includes(e.id) || (sug.payload.left_out || []).some((l: any) => l.event_id === e.id)) evs.set(e.id, e);
+  const cases = new Map((await D.listCases(env)).map((c: any) => [c.id, c]));
+  return page('Group events into cases', `${notice(msg)}<p class="hint"><a href="/cases">Cases</a> / Grouping</p>
+<h1>Proposed grouping</h1>
+<p class="sub">The AI read ${sug.scope === 'all' ? 'all your events' : 'your unsorted events'} and suggests the cases below. Untick what doesn't belong, rename as you like, then create them. Proposed by ${h(sug.via)} · ${h(sug.created_at)}.</p>
+<form method="post" action="/cases/suggest/apply"><input type="hidden" name="sid" value="${sug.id}">
+${sug.payload.groups.map((g: any, i: number) => `<div class="card" style="margin:14px 0">
+ <label style="display:flex;gap:10px;align-items:center;margin:0"><input type="checkbox" name="g${i}_on" value="1" checked style="width:auto"> <strong>${g.case_id ? `Add to the existing case “${h((cases.get(g.case_id) as any)?.title || g.title)}”` : 'New case'}</strong></label>
+ ${g.case_id ? `<input type="hidden" name="g${i}_case" value="${h(g.case_id)}">` : `<label for="g${i}_title">Name</label><input id="g${i}_title" name="g${i}_title" value="${h(g.title)}"><input type="hidden" name="g${i}_desc" value="${h(g.description || '')}"><input type="hidden" name="g${i}_country" value="${h(g.country || '')}"><input type="hidden" name="g${i}_period" value="${h(g.period || '')}">`}
+ <p class="hint" style="margin:8px 0">${h(g.reason)}</p>
+ <ul style="list-style:none;padding:0;margin:0">${g.event_ids.map((id: string) => { const e = evs.get(id); return `<li><label style="display:flex;gap:10px;align-items:baseline;margin:4px 0;font-weight:400"><input type="checkbox" name="g${i}_ev" value="${h(id)}" checked style="width:auto"> <span><a href="/events/${h(id)}">${h(e?.title || id)}</a> <span class="hint" style="display:inline">${h([e?.date_text, e?.place_name].filter(Boolean).join(' · '))}${e?.cases?.length ? ` · already in ${e.cases.map((c: any) => h(c.title)).join(', ')}` : ''}</span></span></label></li>`; }).join('')}</ul>
+</div>`).join('')}
+${(sug.payload.left_out || []).length ? `<h2>Left out</h2><ul>${sug.payload.left_out.map((l: any) => `<li><a href="/events/${h(l.event_id)}">${h(evs.get(l.event_id)?.title || l.event_id)}</a> <span class="hint" style="display:inline">${h(l.reason || '')}</span></li>`).join('')}</ul>` : ''}
+<input type="hidden" name="n" value="${sug.payload.groups.length}">
+<p class="row"><button class="btn">Create these cases</button></p>
+</form>
+<form method="post" action="/cases/suggest/dismiss"><input type="hidden" name="sid" value="${sug.id}"><button class="btn ghost">Dismiss the proposal</button></form>`, '/cases', org);
+}
+
+async function suggestApply(req: Request, env: Env, user: string) {
+  const f = await req.formData();
+  const n = Number(f.get('n') || 0);
+  let made = 0;
+  for (let i = 0; i < n; i++) {
+    if (f.get(`g${i}_on`) !== '1') continue;
+    const evs = f.getAll(`g${i}_ev`).map(String).filter(Boolean);
+    if (!evs.length) continue;
+    let cid = String(f.get(`g${i}_case`) || '');
+    if (!cid) { cid = await D.createCase(env, String(f.get(`g${i}_title`) || 'Untitled case').slice(0, 200), String(f.get(`g${i}_desc`) || '').slice(0, 2000), user, { country: String(f.get(`g${i}_country`) || ''), period: String(f.get(`g${i}_period`) || '') }); made++; }
+    for (const e of evs) await D.setCaseEvent(env, cid, e, true, user);
+  }
+  await D.closeCaseSuggestion(env, String(f.get('sid')), 'applied');
+  return Response.redirect(new URL('/cases', req.url).toString(), 303);
+}
+
 async function casesList(env: Env, org: string) {
   const cases = await D.listCases(env);
   const loose = (await D.listEvents(env, 'none') as any[]).length;
   const unsorted = await D.unsortedSources(env);
+  const pending = await D.pendingCaseSuggestion(env);
   return page('Cases', `<h1>Cases</h1><p class="sub">A case is one investigation, dossier or litigation file. Hand your sources in to a case, and the AI codes them into the events inside it. An event can also sit in more than one case.</p>
 <p><a class="btn" href="#new">Start a new case</a></p>
 ${cases.length ? `<table><thead><tr><th>Case</th><th>Events</th><th>Sources</th><th>Period</th></tr></thead><tbody>${cases.map(c => `<tr><td><a href="/cases/${c.id}">${h(c.title)}</a>${c.description || c.country ? `<br><span class="hint">${h([c.country, c.description].filter(Boolean).join(' · '))}</span>` : ''}</td><td>${c.events}</td><td>${c.sources}</td><td>${h(c.period || [c.first_date, c.last_date].filter(Boolean).filter((v: string, i: number, a: string[]) => a.indexOf(v) === i).join(' to '))}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No cases yet.</p>'}
 <h2 id="unsorted">Unsorted</h2>
 <p class="hint">Sources handed in without a case, and events that are in no case yet. File them when you know where they belong.</p>
+${pending ? `<div class="card" role="status" style="background:var(--accent-bg)"><strong>A grouping proposal is waiting.</strong> <a href="/cases/suggest">Review it</a></div>` : ''}
+<form method="post" action="/cases/suggest" class="row noprint" style="margin:10px 0">${loose ? `<button class="btn" name="scope" value="unsorted">Group the ${loose} unsorted event${loose > 1 ? 's' : ''} with the AI</button>` : ''}<button class="btn ghost" name="scope" value="all">Re-check all events</button><span class="hint">The AI proposes cases by place, period, perpetrators and victims. You approve before anything changes.</span></form>
 ${loose ? `<p><a href="/events?case=none">${loose} event${loose > 1 ? 's' : ''} in no case</a></p>` : ''}
 ${unsorted.length ? `<table><thead><tr><th>Source</th><th>Status</th><th>File it under</th></tr></thead><tbody>${unsorted.map(u => `<tr><td>${h(u.title)}<br><span class="hint">${h(u.created_at)}</span></td><td>${badge(u.queue_status || 'coded')}</td><td><form method="post" action="/sources/${u.id}/case" class="row">${caseSelect(cases, null, 'Choose a case…').replace(/id="case_id"/, `id="cs_${u.id}"`).replace(/id="newcase"/, `id="nc_${u.id}"`).replace(/getElementById\('newcase'\)/, `getElementById('nc_${u.id}')`).replace(/id="new_case"/, `id="ncn_${u.id}"`).replace(/for="new_case"/, `for="ncn_${u.id}"`)}<button class="btn ghost">File</button></form></td></tr>`).join('')}</tbody></table>` : (loose ? '' : '<p class="hint">Nothing unsorted.</p>')}
 <h2 id="new">New case</h2>

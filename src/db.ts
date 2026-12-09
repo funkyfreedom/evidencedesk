@@ -629,3 +629,31 @@ export async function stopCoding(env: Env, sourceId: string, who: string) {
     env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id) VALUES (?,?,?,?,?)').bind(who, 'web', 'stop', 'source', sourceId),
   ]);
 }
+
+// ---------- grouping events into cases ----------
+export async function eventsDigest(env: Env, scope: 'unsorted' | 'all', limit = 300) {
+  return (await env.DB.prepare(`SELECT e.id, e.title, e.date_text, e.date_start, p.name AS place, substr(e.summary, 1, 300) AS summary,
+      (SELECT group_concat(DISTINCT a.act_type) FROM acts a WHERE a.event_id=e.id) AS acts,
+      (SELECT group_concat(DISTINCT ac.name) FROM participations pa JOIN acts a ON a.id=pa.act_id JOIN actors ac ON ac.id=pa.actor_id WHERE a.event_id=e.id AND pa.role IN ('perpetrator','commander')) AS perpetrators,
+      (SELECT group_concat(DISTINCT substr(ac.name,1,60)) FROM participations pa JOIN acts a ON a.id=pa.act_id JOIN actors ac ON ac.id=pa.actor_id WHERE a.event_id=e.id AND pa.role='victim') AS victims,
+      (SELECT group_concat(DISTINCT s.title) FROM evidence ev JOIN sources s ON s.id=ev.source_id WHERE (ev.target_type='event' AND ev.target_id=e.id) OR (ev.target_type='act' AND ev.target_id IN (SELECT id FROM acts WHERE event_id=e.id))) AS sources,
+      (SELECT group_concat(c.title, ' | ') FROM case_events ce JOIN cases c ON c.id=ce.case_id WHERE ce.event_id=e.id) AS in_cases
+    FROM events e LEFT JOIN places p ON p.id=e.place_id
+    WHERE ?1 = 'all' OR e.id NOT IN (SELECT event_id FROM case_events)
+    ORDER BY e.date_start, e.created_at LIMIT ?2`).bind(scope, limit).all()).results as any[];
+}
+export async function saveCaseSuggestion(env: Env, scope: string, payload: any, who: string, via: string) {
+  const id = newId('sug');
+  await env.DB.batch([
+    env.DB.prepare("UPDATE case_suggestions SET status='dismissed' WHERE status='pending'"),
+    env.DB.prepare('INSERT INTO case_suggestions (id,scope,payload,created_by,via) VALUES (?,?,?,?,?)').bind(id, scope, JSON.stringify(payload), who, via),
+  ]);
+  return { suggestion_id: id };
+}
+export async function pendingCaseSuggestion(env: Env) {
+  const r = await env.DB.prepare("SELECT * FROM case_suggestions WHERE status='pending' ORDER BY created_at DESC LIMIT 1").first<any>();
+  return r ? { ...r, payload: JSON.parse(r.payload) } : null;
+}
+export async function closeCaseSuggestion(env: Env, id: string, status: 'applied' | 'dismissed') {
+  await env.DB.prepare('UPDATE case_suggestions SET status=? WHERE id=?').bind(status, id).run();
+}
