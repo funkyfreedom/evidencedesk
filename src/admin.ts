@@ -37,6 +37,7 @@ const SCOPES: Record<string, string> = {
 };
 
 export async function adminPage(env: Env, u: User, org: string, newKey?: { key: string; label: string }) {
+  const jobs = (await env.DB.prepare("SELECT kind, status, error, created_at, cast((julianday(started_at)-julianday(created_at))*86400 AS INTEGER) AS wait, cast((julianday(finished_at)-julianday(started_at))*86400 AS INTEGER) AS work FROM jobs ORDER BY created_at DESC LIMIT 25").all<any>()).results;
   const { results: keys } = await env.DB.prepare('SELECT key_hash, label, scope, created_at, revoked FROM api_keys ORDER BY created_at DESC').all<any>();
   const log = await auditLog(env);
   const set = (v?: string) => v ? '<span class="badge b-approved">set</span>' : '<span class="badge b-rejected">not set</span>';
@@ -70,6 +71,9 @@ ${newKey ? `<div class="card" role="status" style="background:var(--accent-bg)">
  <p><button class="btn">Create key</button></p>
 </form>
 ${keys.length ? `<table><thead><tr><th>Used by</th><th>Scope</th><th>Created</th><th></th></tr></thead><tbody>${keys.map(k => `<tr><td>${h(k.label)}</td><td>${h(k.scope)}</td><td>${h(k.created_at)}</td><td>${k.revoked ? '<span class="badge b-rejected">revoked</span>' : `<form method="post" action="/admin/keys/${h(k.key_hash)}/revoke"><button class="btn ghost">Revoke</button></form>`}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No keys yet.</p>'}
+<h2 id="jobs">AI jobs and how long they took</h2>
+<p class="hint">The time is almost all the AI model writing its answer. Compare models here after you change <code>AI_MODEL</code>.</p>
+${jobs.length ? `<div style="overflow-x:auto"><table><thead><tr><th>Started</th><th>Job</th><th>Result</th><th>Waited</th><th>Worked</th></tr></thead><tbody>${jobs.map((j: any) => `<tr><td>${h(j.created_at)}</td><td>${h(j.kind)}</td><td>${h(j.status)}${j.error ? `<br><span class="hint">${h(j.error)}</span>` : ''}</td><td>${j.wait ?? ''} s</td><td>${j.work == null ? '' : j.work >= 90 ? Math.round(j.work / 60) + ' min' : j.work + ' s'}</td></tr>`).join('')}</tbody></table></div>` : '<p class="hint">None yet.</p>'}
 <h2 id="log">Activity log</h2>
 <p class="hint">The last 300 actions: who handed in, coded, approved, dropped, withdrew or deleted what, and when (UTC). The log is kept in your database. It is deleted by the kill switch, which then leaves one line saying so.</p>
 ${log.length ? `<div style="overflow-x:auto"><table><thead><tr><th>When</th><th>Who</th><th>Action</th><th>On</th><th>Detail</th></tr></thead><tbody>${log.map((l: any) => `<tr><td><span class="hint">${h(l.at)}</span></td><td>${h(l.who)}<br><span class="hint">${h(l.via || '')}</span></td><td>${h(String(l.action).replace(/_/g, ' '))}</td><td>${h(l.entity)}<br><span class="hint">${h(l.entity_id || '')}</span></td><td>${h(String(l.detail || '').slice(0, 300))}</td></tr>`).join('')}</tbody></table></div>` : '<p class="hint">Nothing yet.</p>'}`, '/admin', org);
@@ -77,7 +81,7 @@ ${log.length ? `<div style="overflow-x:auto"><table><thead><tr><th>When</th><th>
 
 // The kill switch: deletes every record and every file in one go.
 const WIPE_PHRASE = 'DELETE EVERYTHING';
-const DATA_TABLES = ['case_suggestions', 'case_narratives', 'case_legal_analyses', 'case_events', 'cases', 'search_index', 'evidence', 'participations', 'responses', 'case_reviews', 'narratives', 'legal_analyses',
+const DATA_TABLES = ['jobs', 'case_law', 'case_suggestions', 'case_narratives', 'case_legal_analyses', 'case_events', 'cases', 'search_index', 'evidence', 'participations', 'responses', 'case_reviews', 'narratives', 'legal_analyses',
   'decision_findings', 'decisions', 'acts', 'events', 'actors', 'places', 'batches', 'sources', 'audit'];
 
 export async function wipePage(env: Env, org: string, error = '') {

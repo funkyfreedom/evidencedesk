@@ -303,7 +303,17 @@ export async function decideBatch(env: Env, id: string, decision: 'approve' | 'r
     ...tables.map(t => env.DB.prepare(`UPDATE ${t} SET status=? WHERE batch_id=?`).bind(status, id)),
     env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id) VALUES (?,?,?,?,?)').bind(who, via, decision, 'batch', id),
   ]);
+  if (decision === 'approve') await foldSameNames(env, id, who);
   return { batch_id: id, status };
+}
+// Two drafts waiting at the same time can each name the same person or group, because neither knew of the other.
+// When the second one is approved, an entry with exactly the same name and kind is joined to the one already in
+// the record. It shows on that person's page and can be undone there, like any merge.
+export async function foldSameNames(env: Env, batchId: string, who: string) {
+  const twins = (await env.DB.prepare(`SELECT a.id AS dup, (SELECT o.id FROM actors o WHERE o.status='approved' AND o.id<>a.id AND o.kind=a.kind AND lower(trim(o.name))=lower(trim(a.name)) AND o.rowid<a.rowid ORDER BY o.rowid LIMIT 1) AS keep
+    FROM actors a WHERE a.batch_id=? AND a.status='approved'`).bind(batchId).all<any>()).results.filter(r => r.keep);
+  for (const t of twins) await mergeActors(env, t.dup, t.keep, 'Same name and kind in two drafts: joined automatically when the second draft was approved.', who).catch(() => {});
+  return twins.length;
 }
 
 // Records that are out of the record: rejected with their batch, dropped at review, or withdrawn later.
@@ -488,6 +498,7 @@ export async function setCaseEvent(env: Env, caseId: string, eventId: string, ad
 export async function deleteCase(env: Env, caseId: string, who: string) {
   await env.DB.batch([
     env.DB.prepare('DELETE FROM case_events WHERE case_id=?').bind(caseId),
+    env.DB.prepare('DELETE FROM case_law WHERE case_id=?').bind(caseId),
     env.DB.prepare('DELETE FROM case_legal_analyses WHERE case_id=?').bind(caseId),
     env.DB.prepare('DELETE FROM case_narratives WHERE case_id=?').bind(caseId),
     env.DB.prepare('UPDATE sources SET case_id=NULL WHERE case_id=?').bind(caseId),
@@ -706,7 +717,7 @@ export async function latestLegalAnalysis(env: Env, eventId: string) {
 // People, groups and places that other sources also use are kept.
 export async function deleteSource(env: Env, sourceId: string, who: string) {
   const db = env.DB;
-  const src = await db.prepare('SELECT id, title, file_key, sha256 FROM sources WHERE id=?').bind(sourceId).first<any>();
+  const src = await db.prepare('SELECT id, title, file_key, text_key, sha256 FROM sources WHERE id=?').bind(sourceId).first<any>();
   if (!src) return null;
   const B = `(SELECT id FROM batches WHERE source_id=?1)`;
   const EV = `(SELECT id FROM events WHERE batch_id IN ${B})`;
@@ -755,6 +766,8 @@ export async function deleteSource(env: Env, sourceId: string, who: string) {
     q(`DELETE FROM search_index WHERE entity='actor' AND id IN (SELECT id FROM actors WHERE batch_id IN ${B} AND id NOT IN (SELECT actor_id FROM participations) AND id NOT IN (SELECT actor_id FROM responses WHERE actor_id IS NOT NULL))`),
     q(`DELETE FROM actors WHERE batch_id IN ${B} AND id NOT IN (SELECT actor_id FROM participations) AND id NOT IN (SELECT actor_id FROM responses WHERE actor_id IS NOT NULL)`),
     q(`UPDATE actors SET batch_id=NULL WHERE batch_id IN ${B}`),
+    // A person who had been merged into an entry that is now gone stands on their own again
+    db.prepare("UPDATE actors SET status='approved', merged_into=NULL WHERE status='merged' AND merged_into NOT IN (SELECT id FROM actors)"),
     q(`DELETE FROM places WHERE batch_id IN ${B} AND id NOT IN (SELECT place_id FROM events WHERE place_id IS NOT NULL) AND id NOT IN (SELECT place_id FROM acts WHERE place_id IS NOT NULL) AND id NOT IN (SELECT parent_id FROM places WHERE parent_id IS NOT NULL)`),
     q(`UPDATE places SET batch_id=NULL WHERE batch_id IN ${B}`),
     q(`DELETE FROM batches WHERE source_id=?1`),
@@ -763,6 +776,8 @@ export async function deleteSource(env: Env, sourceId: string, who: string) {
   ];
   await db.batch(stmts);
   if (src.file_key) await env.FILES.delete(src.file_key);
+  // the text read out of its PDF goes too
+  if (String(src.text_key || '').startsWith('text/')) await env.FILES.delete(src.text_key);
   return src;
 }
 
@@ -836,6 +851,7 @@ export async function decideBatchItems(env: Env, batchId: string, keepEvents: st
   stmts.push(env.DB.prepare(`UPDATE batches SET status='approved', reviewed_by=?, reviewed_at=datetime('now') WHERE id=?`).bind(who, batchId));
   stmts.push(env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind(who, 'web', 'approve_items', 'batch', batchId, `${dropped} items dropped${note ? ': ' + note : ''}`));
   await env.DB.batch(stmts);
+  await foldSameNames(env, batchId, who);
   return { dropped };
 }
 

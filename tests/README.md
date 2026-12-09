@@ -1,0 +1,15 @@
+# Consistency test
+
+Checks that deleting, stopping, merging, withdrawing and the kill switch never leave the workspace broken:
+no record pointing at something that is gone, no page that fails to open, no file left behind.
+
+It runs against a local copy with a stand-in AI, so it costs nothing and touches no real data.
+
+```sh
+printf 'DEV_MODE=true\nDEV_USER=test@example.org\nADMIN_EMAILS=test@example.org\nAI_PROVIDER=custom\nAI_BASE_URL=http://localhost:8811\nAI_API_KEY=x\nAI_MODEL=mock\n' > .dev.vars
+node tests/mock-ai.js 1500 &        # the stand-in AI, answering after 1.5 s
+rm -rf .wrangler/state && npx wrangler dev --port 8799 &
+python3 tests/consistency.py        # prints ok or FAIL per step, exits 1 on any problem
+```
+
+Run it before every release. When a new feature can delete or move something, add a step and a check.

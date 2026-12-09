@@ -10,7 +10,7 @@ import { currentUser, type User } from './auth';
 import { adminPage, adminPost, loadExamples, wipePage } from './admin';
 import { page, h, badge, actLabel, who, quote, checksList, networkSvg, autoNarrative, savedNarrative, faviconSvg, legalSection, findingsTable, chips, safeUrl, setDemo } from './ui';
 
-const VERSION = '0.13.0';
+const VERSION = '0.13.1';
 
 // Security headers on every response
 function secure(res: Response, isPublicAsset = false) {
@@ -44,7 +44,20 @@ async function enqueue(req: Request, env: Env, job: any, back: string) {
 // Every background job gets a row, so the status bar on each page can show it running, finished or failed.
 async function track(env: Env, job: any, back: string, who = '') {
   job.jid = D.newId('job');
-  await env.DB.prepare('INSERT INTO jobs (id, kind, target, created_by) VALUES (?,?,?,?)').bind(job.jid, job.job, back.split('?')[0].split('#')[0] + (back.includes('#') ? '#' + back.split('#')[1] : ''), who || null).run();
+  await env.DB.prepare('INSERT INTO jobs (id, kind, ref, target, created_by) VALUES (?,?,?,?,?)').bind(job.jid, job.job, String(job.id || ''), back.split('?')[0].split('#')[0] + (back.includes('#') ? '#' + back.split('#')[1] : ''), who || null).run();
+}
+// Sources of the same case are coded one after the other, so the second one sees what the first one found
+// and adds to the same events instead of making duplicates. Everything else runs side by side.
+async function codingTurn(env: Env, j: any) {
+  const mine = `UPDATE jobs SET status='running', started_at=datetime('now') WHERE id=?1 AND NOT EXISTS (
+    SELECT 1 FROM jobs o JOIN sources os ON os.id=o.ref JOIN sources me ON me.id=?2
+    WHERE o.kind='code' AND o.status='running' AND o.id<>?1 AND o.started_at > datetime('now','-14 minutes') AND coalesce(os.case_id,'')=coalesce(me.case_id,''))`;
+  for (let i = 0; i < 150; i++) {                       // up to about 12 minutes
+    const r = await env.DB.prepare(mine).bind(j.jid, j.id).run();
+    if (r.meta.changes) return;
+    if (!(await env.DB.prepare('SELECT 1 FROM sources WHERE id=?').bind(j.id).first())) return; // deleted while waiting
+    await new Promise(res => setTimeout(res, 5000));
+  }
 }
 const jobMark = (env: Env, jid: string | undefined, status: string, error?: string) => jid
   ? env.DB.prepare(`UPDATE jobs SET status=?1, error=?2, started_at=coalesce(started_at, datetime('now')), finished_at=CASE WHEN ?1 IN ('done','failed') THEN datetime('now') END WHERE id=?3`).bind(status, error ? String(error).slice(0, 500) : null, jid).run().catch(() => {})
@@ -57,7 +70,7 @@ export default {
     for (const msg of batch.messages) {
       const j = msg.body;
       try {
-        await jobMark(env, j.jid, 'running');
+        if (j.job === 'code' && j.jid) await codingTurn(env, j); else await jobMark(env, j.jid, 'running');
         if (j.job === 'code') await codeSource(env, j.id);
         if (j.job === 'review') await reviewCase(env, j.id, j.forum);
         if (j.job === 'narrative') await writeNarrative(env, j.id);
@@ -210,7 +223,7 @@ export default {
       if ((m = p.match(/^\/batches\/([\w]+)$/)) && req.method === 'GET') return batchPage(env, m[1], org, u.admin, url.searchParams.get('msg'), user);
       if ((m = p.match(/^\/batches\/([\w]+)$/))) {
         if (req.method === 'POST' && !u.admin) return refuse('Reviewers only', 'Only an administrator can approve or reject a batch.', 403);
-        return req.method === 'POST' ? batchDecide(req, env, m[1], user) : batchPage(env, m[1], org, u.admin);
+        return req.method === 'POST' ? batchDecide(req, env, m[1], user) : batchPage(env, m[1], org, u.admin, url.searchParams.get('msg'), user);
       }
       if (p === '/law') {
         if (req.method === 'POST') {
@@ -420,12 +433,15 @@ async function casesList(env: Env, org: string, msg?: string | null) {
   const unsorted = await D.unsortedSources(env);
   const pending = await D.pendingCaseSuggestion(env);
   return page('Cases', `${notice(msg)}<h1>Cases</h1><p class="sub">A case is one investigation, dossier or litigation file. Hand your sources in to a case, and the AI codes them into the events inside it. An event can also sit in more than one case.</p>
+<div class="card noprint" style="border-color:var(--accent)"><h2 style="margin-top:0">Let the AI organise your events into cases</h2>
+<p style="margin:0 0 8px">It reads your approved events and proposes how to group them: by place, period, perpetrators, victims or pattern, each with a title. You check the proposal and change it before anything is filed.</p>
+${pending ? `<div class="card" role="status" style="background:var(--accent-bg)"><strong>A grouping proposal is waiting.</strong> <a href="/cases/suggest">Review it</a></div>` : ''}
+<form method="post" action="/cases/suggest" class="row noprint" style="margin:10px 0">${loose ? `<button class="btn" name="scope" value="unsorted">Group the ${loose} unsorted event${loose > 1 ? 's' : ''} with the AI</button>` : ''}<button class="btn ghost" name="scope" value="all">Re-check all events</button><span class="hint">The AI proposes cases by place, period, perpetrators and victims. You approve before anything changes.</span></form>
+</div>
 <p><a class="btn" href="#new">Start a new case</a></p>
 ${cases.length ? `<table><thead><tr><th>Case</th><th>Events</th><th>Sources</th><th>Period</th></tr></thead><tbody>${cases.map(c => `<tr><td><a href="/cases/${c.id}">${h(c.title)}</a>${c.description || c.country ? `<br><span class="hint">${h([c.country, c.description].filter(Boolean).join(' · '))}</span>` : ''}</td><td>${c.events}</td><td>${c.sources}</td><td>${h(c.period || [c.first_date, c.last_date].filter(Boolean).filter((v: string, i: number, a: string[]) => a.indexOf(v) === i).join(' to '))}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No cases yet.</p>'}
 <h2 id="unsorted">Unsorted</h2>
 <p class="hint">Sources handed in without a case, and events that are in no case yet. File them when you know where they belong.</p>
-${pending ? `<div class="card" role="status" style="background:var(--accent-bg)"><strong>A grouping proposal is waiting.</strong> <a href="/cases/suggest">Review it</a></div>` : ''}
-<form method="post" action="/cases/suggest" class="row noprint" style="margin:10px 0">${loose ? `<button class="btn" name="scope" value="unsorted">Group the ${loose} unsorted event${loose > 1 ? 's' : ''} with the AI</button>` : ''}<button class="btn ghost" name="scope" value="all">Re-check all events</button><span class="hint">The AI proposes cases by place, period, perpetrators and victims. You approve before anything changes.</span></form>
 ${loose ? `<p><a href="/events?case=none">${loose} event${loose > 1 ? 's' : ''} in no case</a></p>` : ''}
 ${unsorted.length ? `<table><thead><tr><th>Source</th><th>Status</th><th>File it under</th></tr></thead><tbody>${unsorted.map(u => `<tr><td>${h(u.title)}<br><span class="hint">${h(u.created_at)}</span></td><td>${badge(u.queue_status || 'coded')}</td><td><form method="post" action="/sources/${u.id}/case" class="row">${caseSelect(cases, null, 'Choose a case…').replace(/id="case_id"/, `id="cs_${u.id}"`).replace(/id="newcase"/, `id="nc_${u.id}"`).replace(/getElementById\('newcase'\)/, `getElementById('nc_${u.id}')`).replace(/id="new_case"/, `id="ncn_${u.id}"`).replace(/for="new_case"/, `for="ncn_${u.id}"`)}<button class="btn ghost">File</button></form></td></tr>`).join('')}</tbody></table>` : (loose ? '' : '<p class="hint">Nothing unsorted.</p>')}
 <h2 id="new">New case</h2>
@@ -530,7 +546,7 @@ async function uploadPost(req: Request, env: Env, user: string) {
   const ids: string[] = [];
   if (files.length) for (const file of files) ids.push((await D.queueSource(env, { ...base, title: files.length > 1 ? `${base.title}: ${file.name}` : base.title, url: files.length === 1 ? String(f.get('url') || '') : '', text: files.length === 1 ? String(f.get('text') || '') : '', file }, user)).source_id);
   else ids.push((await D.queueSource(env, { ...base, url: String(f.get('url') || ''), text: String(f.get('text') || '') }, user)).source_id);
-  if (aiReady(env) && (env as any).AUTO_CODE === 'true') for (const id of ids) { await env.DB.prepare("UPDATE sources SET queue_status='coding' WHERE id=?").bind(id).run(); await env.JOBS!.send({ job: 'code', id }); }
+  if (aiReady(env) && (env as any).AUTO_CODE === 'true') for (const id of ids) { await env.DB.prepare("UPDATE sources SET queue_status='coding' WHERE id=?").bind(id).run(); const job: any = { job: 'code', id }; await track(env, job, '/', user); await env.JOBS!.send(job); }
   const cases = await D.listCases(env);
   return uploadForm(env.ORG_NAME || 'Evidence Desk', ids.length > 1 ? `${ids.length} sources are in the queue.` : 'It is in the queue.', cases, caseId || null);
 }
