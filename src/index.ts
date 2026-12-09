@@ -8,7 +8,7 @@ import { currentUser, type User } from './auth';
 import { adminPage, adminPost, loadExamples, wipePage } from './admin';
 import { page, h, badge, actLabel, who, quote, checksList, networkSvg, autoNarrative, savedNarrative, faviconSvg, legalSection, findingsTable, chips } from './ui';
 
-const VERSION = '0.7.0';
+const VERSION = '0.7.1';
 
 // Security headers on every response
 function secure(res: Response, isPublicAsset = false) {
@@ -407,7 +407,7 @@ ${legalSection(legal)}
 
 <h2 id="gaps">What is missing</h2>
 <form method="post" action="/events/${e.id}/review" class="row noprint" style="margin:0 0 10px"><label for="forum" style="margin:0">Forum</label><select id="forum" name="forum" style="width:auto"><option value="">Let the AI choose</option><option>International Criminal Court</option><option>National military court</option><option>African Commission on Human and Peoples' Rights</option><option>UN special procedures (urgent appeal)</option><option>UN Fact-Finding Mission or Commission of Inquiry</option></select><button class="btn">${r ? 'Check again' : 'Check this case for court'}</button></form>
-${r ? `<div class="card"><div class="row"><strong>Legal review</strong>${badge(r.readiness)}${r.forum ? `<span class="hint">Forum: ${h(r.forum)}</span>` : ''}</div><p>${h(r.summary)}</p>
+${r ? `${r.stale ? '<div class="warnbox"><strong>Out of date.</strong> A source this review drew on has since been deleted. Run the check again.</div>' : ''}<div class="card"><div class="row"><strong>Legal review</strong>${badge(r.readiness)}${r.forum ? `<span class="hint">Forum: ${h(r.forum)}</span>` : ''}</div><p>${h(r.summary)}</p>
 ${r.missing.length ? `<h3>Key facts missing</h3><ul>${r.missing.map((m: any) => `<li>${m.priority ? `<span class="lvl ${h(m.priority)}">${h(m.priority)}</span>` : ''}<strong>${h(m.fact)}</strong>. ${h(m.why)}</li>`).join('')}</ul>` : ''}
 ${r.follow_up.length ? `<h3>Go back and ask</h3><ol>${r.follow_up.map((f: any) => `<li>${f.to ? `<strong>${h(f.to)}:</strong> ` : ''}${h(f.question)}</li>`).join('')}</ol>` : ''}
 ${r.guidance.length ? `<h3>Guidance for the next testimonies</h3><ul>${r.guidance.map((g: any) => `<li>${h(g)}</li>`).join('')}</ul>` : ''}

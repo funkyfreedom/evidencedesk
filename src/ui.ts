@@ -191,10 +191,12 @@ export function autoNarrative(acts: any[]) {
   return `<div class="narr">${paras}</div><ol class="fn">${fns}</ol>`;
 }
 
+export const staleNote = (x: any, what: string) => x?.stale ? `<div class="warnbox"><strong>Out of date.</strong> A source this ${what} drew on has since been deleted. Run it again before you use it.</div>` : '';
+
 export function savedNarrative(n: any) {
   const body = h(n.body).split(/\n\s*\n/).map((p: string) => `<p>${p.replace(/\[\^(\d+)\]/g, '<sup><a href="#sfn$1" id="sr$1">$1</a></sup>')}</p>`).join('');
   const fns = (n.footnotes || []).map((f: any) => `<li id="sfn${f.n}" value="${f.n}">“${h(f.quote)}” <span class="hint" style="display:inline">${h(f.source_title || '')}${f.locator ? ', ' + h(f.locator) : ''}</span> <a href="#sr${f.n}" aria-label="Back to text">↩</a></li>`).join('');
-  return `<div class="narr">${body}</div><ol class="fn">${fns}</ol>`;
+  return `${staleNote(n, 'narrative')}<div class="narr">${body}</div><ol class="fn">${fns}</ol>`;
 }
 
 const pretty = (v: string) => String(v || '').replace(/_/g, ' ');
@@ -204,7 +206,7 @@ const arr = (x: any): any[] => Array.isArray(x) ? x : x == null || x === '' ? []
 export function legalSection(la: any) {
   if (!la) return '<p class="hint">No legal analysis yet.</p>';
   const a = la.analysis;
-  return `<div class="warnbox"><strong>Draft for a lawyer, not legal advice.</strong> Check every qualification, forum and admissibility point with counsel before anything is filed.</div>
+  return `${staleNote(la, 'analysis')}<div class="warnbox"><strong>Draft for a lawyer, not legal advice.</strong> Check every qualification, forum and admissibility point with counsel before anything is filed.</div>
 <div class="card"><h3 style="margin-top:0">Facts</h3><p>${h(a.facts_summary)}</p>${a.context ? `<h3>Context</h3><p>${h(a.context)}</p>` : ''}<p class="hint">Prepared by ${h(la.created_by)} via ${h(la.via)} · ${h(la.created_at)}</p></div>
 <h3>Legal qualification</h3>
 ${arr(a.qualifications).map((q: any) => `<div class="card"><div class="row"><strong>${h(q.qualification)}</strong><span class="badge">${h(q.instrument)}, ${h(q.provision)}</span></div><p class="hint" style="margin:2px 0 0">${h(q.acts)}</p>

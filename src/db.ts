@@ -589,12 +589,32 @@ export async function deleteSource(env: Env, sourceId: string, who: string) {
   const ACT = `(SELECT id FROM acts WHERE batch_id IN ${B} OR event_id IN ${EV})`;
   const DEC = `(SELECT id FROM decisions WHERE source_id=?1 OR batch_id IN ${B})`;
   const q = (sql: string) => db.prepare(sql).bind(sourceId);
+  // Events this source touched, for marking AI write-ups out of date (worked out before anything is deleted)
+  const touched = (await db.prepare(`SELECT DISTINCT e FROM (
+      SELECT target_id AS e FROM evidence WHERE source_id=?1 AND target_type='event'
+      UNION SELECT a.event_id FROM evidence ev JOIN acts a ON a.id=ev.target_id WHERE ev.source_id=?1 AND ev.target_type='act'
+      UNION SELECT event_id FROM acts WHERE batch_id IN ${B}
+      UNION SELECT a.event_id FROM participations p JOIN acts a ON a.id=p.act_id WHERE p.batch_id IN ${B})`).bind(sourceId).all<any>()).results.map((r: any) => r.e);
+  const T = touched.length ? `(${touched.map(() => '?').join(',')})` : "('')";
   const stmts = [
-    // An event or act that another source also adds to stays, and is handed over to that source's batch
-    q(`UPDATE events SET batch_id=(SELECT a.batch_id FROM acts a WHERE a.event_id=events.id AND a.batch_id NOT IN ${B} LIMIT 1)
-       WHERE batch_id IN ${B} AND EXISTS (SELECT 1 FROM acts a WHERE a.event_id=events.id AND a.batch_id NOT IN ${B})`),
-    q(`UPDATE acts SET batch_id=(SELECT p.batch_id FROM participations p WHERE p.act_id=acts.id AND p.batch_id NOT IN ${B} LIMIT 1)
-       WHERE batch_id IN ${B} AND event_id NOT IN ${EV} AND EXISTS (SELECT 1 FROM participations p WHERE p.act_id=acts.id AND p.batch_id NOT IN ${B})`),
+    // An act another source also backs (its own people or quotes) stays, handed over to that source's batch
+    q(`UPDATE acts SET batch_id=coalesce(
+         (SELECT p.batch_id FROM participations p WHERE p.act_id=acts.id AND p.batch_id NOT IN ${B} LIMIT 1),
+         (SELECT ev.batch_id FROM evidence ev WHERE ev.target_type='act' AND ev.target_id=acts.id AND ev.source_id<>?1 LIMIT 1))
+       WHERE batch_id IN ${B} AND (EXISTS (SELECT 1 FROM participations p WHERE p.act_id=acts.id AND p.batch_id NOT IN ${B})
+         OR EXISTS (SELECT 1 FROM evidence ev WHERE ev.target_type='act' AND ev.target_id=acts.id AND ev.source_id<>?1))`),
+    // An event another source also backs (its own acts or quotes) stays
+    q(`UPDATE events SET batch_id=coalesce(
+         (SELECT a.batch_id FROM acts a WHERE a.event_id=events.id AND a.batch_id NOT IN ${B} LIMIT 1),
+         (SELECT ev.batch_id FROM evidence ev WHERE ev.target_type='event' AND ev.target_id=events.id AND ev.source_id<>?1 LIMIT 1))
+       WHERE batch_id IN ${B} AND (EXISTS (SELECT 1 FROM acts a WHERE a.event_id=events.id AND a.batch_id NOT IN ${B})
+         OR EXISTS (SELECT 1 FROM evidence ev WHERE ev.target_type='event' AND ev.target_id=events.id AND ev.source_id<>?1))`),
+    // AI write-ups that drew on this source are now out of date
+    db.prepare(`UPDATE narratives SET stale=1 WHERE event_id IN ${T}`).bind(...touched),
+    db.prepare(`UPDATE legal_analyses SET stale=1 WHERE event_id IN ${T}`).bind(...touched),
+    db.prepare(`UPDATE case_reviews SET stale=1 WHERE event_id IN ${T}`).bind(...touched),
+    db.prepare(`UPDATE case_narratives SET stale=1 WHERE case_id IN (SELECT case_id FROM case_events WHERE event_id IN ${T})`).bind(...touched),
+    db.prepare(`UPDATE case_legal_analyses SET stale=1 WHERE case_id IN (SELECT case_id FROM case_events WHERE event_id IN ${T})`).bind(...touched),
     q(`DELETE FROM search_index WHERE (entity='event' AND id IN ${EV}) OR (entity='source' AND id=?1)`),
     q(`DELETE FROM case_events WHERE event_id IN ${EV}`),
     q(`DELETE FROM evidence WHERE source_id=?1 OR batch_id IN ${B} OR (target_type='act' AND target_id IN ${ACT}) OR (target_type='event' AND target_id IN ${EV}) OR (target_type='participation' AND target_id IN (SELECT id FROM participations WHERE batch_id IN ${B} OR act_id IN ${ACT}))`),
