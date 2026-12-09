@@ -58,9 +58,14 @@ textarea{min-height:140px}.hint{color:var(--muted);font-size:14px;margin:2px 0 0
 .toc{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 0}.toc a{font-size:14px}
 footer.site{max-width:1100px;margin:auto;padding:24px 16px 120px;color:var(--muted);font-size:14px;border-top:1px solid var(--line)}
 nav.bottom{display:none}
+.kill{position:relative;flex:none}.kill summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:6px;min-height:44px;padding:0 12px;border-radius:8px;background:#b42318;color:#fff;font-weight:700;font-size:15px}
+.kill summary::-webkit-details-marker{display:none}.kill summary:focus-visible{outline:3px solid #fff;outline-offset:2px}
+.kill .menu{position:absolute;right:0;top:calc(100% + 8px);width:260px;background:#fff;color:var(--ink,#14202e);border:1px solid var(--line);border-radius:10px;padding:14px;box-shadow:0 8px 24px rgba(0,0,0,.18);z-index:9}
+.kill .menu p{margin:0 0 10px;font-size:14px}.kill .menu .btn{display:block;text-align:center}
 @media (max-width:760px){
  nav.main{display:none;position:absolute;top:100%;left:0;right:0;flex-direction:column;background:var(--brand);padding:8px}
  nav.main.open{display:flex}.burger{display:block}
+ .kill{order:1;margin-left:auto}.burger{order:2;margin-left:4px}.kill .kl{display:none}.kill summary{padding:0 14px;font-size:18px}
  h1{font-size:23px}
  nav.bottom{display:flex;position:fixed;bottom:0;left:0;right:0;z-index:6;background:#fff;border-top:1px solid var(--line);justify-content:space-around;padding:6px 0 calc(6px + env(safe-area-inset-bottom))}
  nav.bottom a{display:flex;flex-direction:column;align-items:center;font-size:12px;color:var(--muted);text-decoration:none;min-width:60px;padding:4px}
@@ -89,7 +94,8 @@ export function page(title: string, body: string, path = '/', org = 'Evidence De
 <a class="skip" href="#main">Skip to content</a>
 <header class="top"><div class="in"><a class="logo" href="/"><img src="/favicon.svg" alt="" width="28" height="28">${h(org)}</a>
 <button class="burger" aria-label="Menu" aria-expanded="false" aria-controls="mainnav" onclick="const n=document.getElementById('mainnav');const o=n.classList.toggle('open');this.setAttribute('aria-expanded',o)">☰</button>
-<nav class="main" id="mainnav" aria-label="Main">${links}</nav></div></header>
+<nav class="main" id="mainnav" aria-label="Main">${links}</nav>
+<details class="kill"><summary aria-label="Kill switch"><span aria-hidden="true">⏻</span><span class="kl">Kill switch</span></summary><div class="menu"><p>Deletes every record and file in this workspace.</p><a class="btn bad" href="/admin/wipe">Delete everything…</a></div></details></div></header>
 <main id="main">${body}</main>
 <footer class="site"><p>${h(org)} · private workspace, not indexed by search engines · <a href="/accessibility">Accessibility statement</a></p></footer>
 <nav class="bottom" aria-label="Quick links">${bottom}</nav>

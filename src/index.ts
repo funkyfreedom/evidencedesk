@@ -5,10 +5,10 @@ import { handleMcp } from './mcp';
 import { handleApi } from './api';
 import { ensureMigrated, SCHEMA_VERSION } from './migrate';
 import { currentUser, type User } from './auth';
-import { adminPage, adminPost, loadExamples } from './admin';
+import { adminPage, adminPost, loadExamples, wipePage } from './admin';
 import { page, h, badge, actLabel, who, quote, checksList, networkSvg, autoNarrative, savedNarrative, faviconSvg, legalSection, findingsTable } from './ui';
 
-const VERSION = '0.2.2';
+const VERSION = '0.2.3';
 
 // Security headers on every response
 function secure(res: Response, isPublicAsset = false) {
@@ -79,6 +79,7 @@ export default {
       if (p === '/mcp') return env.MCP_ENABLED === 'true' ? handleMcp(req, env, user) : new Response('Not found', { status: 404 });
       if (p === '/admin' || p.startsWith('/admin/')) {
         if (!u.admin) return refuse('Admins only', 'Ask an administrator of this workspace.', 403);
+        if (p === '/admin/wipe' && req.method !== 'POST') return wipePage(env, org);
         return req.method === 'POST' ? adminPost(req, env, u, p, org) : adminPage(env, u, org);
       }
       if (p === '/') return home(env, org, url.searchParams.get('msg'), u.admin);
@@ -115,6 +116,7 @@ const MSG: Record<string, string> = {
   code: 'Claude is coding this source. A short text takes a minute or two, a long report 5 to 10 minutes. The draft then appears under “Waiting for review”.',
   stopped: 'Stopped. Nothing from this job will be saved. If Claude was already answering, that answer still counts toward your API bill.',
   deleted: 'Deleted, with its file and everything coded from it.',
+  wiped: 'Everything has been deleted. The workspace is empty.',
   review: 'Claude is checking this case. Refresh in a minute to see the legal review.',
   narrative: 'Claude is writing the court narrative. Refresh in a minute.',
   legal: 'Claude is building the legal analysis. Refresh in a minute or two.',

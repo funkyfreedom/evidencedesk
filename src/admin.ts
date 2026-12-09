@@ -53,7 +53,56 @@ ${newKey ? `<div class="card" role="status" style="background:var(--accent-bg)">
 ${keys.length ? `<table><thead><tr><th>Used by</th><th>Scope</th><th>Created</th><th></th></tr></thead><tbody>${keys.map(k => `<tr><td>${h(k.label)}</td><td>${h(k.scope)}</td><td>${h(k.created_at)}</td><td>${k.revoked ? '<span class="badge b-rejected">revoked</span>' : `<form method="post" action="/admin/keys/${h(k.key_hash)}/revoke"><button class="btn ghost">Revoke</button></form>`}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No keys yet.</p>'}`, '/admin', org);
 }
 
+// The kill switch: deletes every record and every file in one go.
+const WIPE_PHRASE = 'DELETE EVERYTHING';
+const DATA_TABLES = ['search_index', 'evidence', 'participations', 'responses', 'case_reviews', 'narratives', 'legal_analyses',
+  'decision_findings', 'decisions', 'acts', 'events', 'actors', 'places', 'batches', 'sources', 'audit'];
+
+export async function wipePage(env: Env, org: string, error = '') {
+  const c: any = await env.DB.prepare('SELECT (SELECT count(*) FROM sources) s, (SELECT count(*) FROM events) e, (SELECT count(*) FROM actors) a').first();
+  return page('Delete everything', `
+<p class="hint"><a href="/">Home</a> / Kill switch</p>
+<h1>Delete everything</h1>
+<div class="card" style="border-color:#b42318">
+<p><strong>This deletes the whole workspace, at once and for good:</strong> ${c.s} sources and their uploaded files, ${c.e} cases, ${c.a} people and groups, every quote, review, narrative and legal analysis, and the activity log.</p>
+<p>The workspace itself stays online and empty, ready to start again. Your sign-in and settings are kept.</p>
+${error ? `<p role="alert" style="color:#b42318;font-weight:700">${h(error)}</p>` : ''}
+<form method="post" action="/admin/wipe">
+ <label for="confirm">To confirm, type <strong>${WIPE_PHRASE}</strong></label>
+ <input id="confirm" name="confirm" autocomplete="off" autocapitalize="characters" spellcheck="false" required>
+ <label style="display:flex;gap:8px;align-items:center;margin-top:10px"><input type="checkbox" name="keys" value="1" checked style="width:auto"> Also switch off every API key</label>
+ <p style="margin-top:14px"><button class="btn bad">Delete everything now</button> <a href="/" class="btn ghost">Cancel</a></p>
+</form>
+</div>
+<h2>What this can't reach</h2>
+<ul>
+<li><strong>Cloudflare's backups.</strong> Cloudflare keeps a restore point of the database for 30 days (Time Travel). Anyone who can sign in to your Cloudflare account could bring the records back in that time. To remove that too, delete the database itself in the Cloudflare dashboard, under D1.</li>
+<li><strong>Copies outside the app.</strong> Printouts, downloaded PDFs, and copies in email or chat.</li>
+<li><strong>Text already sent to Claude.</strong> Anthropic handles it under its API terms. It isn't used for training.</li>
+</ul>`, '/admin', org);
+}
+
+async function wipeAll(env: Env, who: string, keys: boolean) {
+  // Files first: list and delete in pages of 1,000.
+  let cursor: string | undefined; let files = 0;
+  do {
+    const list = await env.FILES.list({ cursor, limit: 1000 });
+    if (list.objects.length) { await env.FILES.delete(list.objects.map(o => o.key)); files += list.objects.length; }
+    cursor = list.truncated ? list.cursor : undefined;
+  } while (cursor);
+  const stmts = DATA_TABLES.map(t => env.DB.prepare(`DELETE FROM ${t}`));
+  if (keys) stmts.push(env.DB.prepare('UPDATE api_keys SET revoked=1'));
+  stmts.push(env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind(who, 'web', 'wipe', 'workspace', 'all', `${files} files deleted${keys ? ', API keys switched off' : ''}`));
+  await env.DB.batch(stmts);
+}
+
 export async function adminPost(req: Request, env: Env, u: User, p: string, org: string) {
+  if (p === '/admin/wipe') {
+    const f = await req.formData();
+    if (String(f.get('confirm') || '').trim().toUpperCase() !== WIPE_PHRASE) return wipePage(env, org, `Nothing was deleted. Type ${WIPE_PHRASE} exactly to confirm.`);
+    await wipeAll(env, u.email, f.get('keys') === '1');
+    return Response.redirect(new URL('/?msg=wiped', req.url).toString(), 303);
+  }
   if (p === '/admin/keys') {
     const f = await req.formData();
     const label = String(f.get('label') || '').slice(0, 80) || 'unnamed';
