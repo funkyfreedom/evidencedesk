@@ -1,6 +1,6 @@
 import * as D from './db';
 import type { AIEnv as Env } from './ai';
-import { codeSource, reviewCase, writeNarrative, analyseCase, PermanentError, MAX_PDF_MB, aiReady, analyseCaseGroup } from './ai';
+import { codeSource, reviewCase, writeNarrative, analyseCase, PermanentError, MAX_PDF_MB, aiReady, analyseCaseGroup, writeCaseNarrative } from './ai';
 import { handleMcp } from './mcp';
 import { handleApi } from './api';
 import { ensureMigrated, SCHEMA_VERSION } from './migrate';
@@ -8,7 +8,7 @@ import { currentUser, type User } from './auth';
 import { adminPage, adminPost, loadExamples, wipePage } from './admin';
 import { page, h, badge, actLabel, who, quote, checksList, networkSvg, autoNarrative, savedNarrative, faviconSvg, legalSection, findingsTable, chips } from './ui';
 
-const VERSION = '0.5.0';
+const VERSION = '0.6.0';
 
 // Security headers on every response
 function secure(res: Response, isPublicAsset = false) {
@@ -47,6 +47,7 @@ export default {
         if (j.job === 'narrative') await writeNarrative(env, j.id);
         if (j.job === 'legal') await analyseCase(env, j.id, j.forum);
         if (j.job === 'case_legal') await analyseCaseGroup(env, j.id, j.forum);
+        if (j.job === 'case_narrative') await writeCaseNarrative(env, j.id);
         msg.ack();
       } catch (e: any) {
         console.error(`Job ${j.job} ${j.id} failed: ${e?.message}`);
@@ -87,7 +88,7 @@ export default {
       if (p === '/upload') return req.method === 'POST' ? uploadPost(req, env, user) : uploadForm(org, undefined, await D.listCases(env), url.searchParams.get('case'));
       if (p === '/events') return eventsList(env, org, url.searchParams.get('case'));
       if (p === '/cases') {
-        if (req.method === 'POST') { const f = await req.formData(); const id = await D.createCase(env, String(f.get('title') || 'Untitled case').slice(0, 200), String(f.get('description') || '').slice(0, 2000), user); return Response.redirect(new URL(`/cases/${id}`, req.url).toString(), 303); }
+        if (req.method === 'POST') { const f = await req.formData(); const id = await D.createCase(env, String(f.get('title') || 'Untitled case').slice(0, 200), String(f.get('description') || '').slice(0, 2000), user, { country: String(f.get('country') || '').slice(0, 120), period: String(f.get('period') || '').slice(0, 120) }); return Response.redirect(new URL(`/cases/${id}`, req.url).toString(), 303); }
         return casesList(env, org);
       }
       let m;
@@ -98,13 +99,21 @@ export default {
         if (cid) await D.setCaseEvent(env, cid, m[1], f.get('remove') !== '1', user);
         return Response.redirect(new URL(String(f.get('back') || `/events/${m[1]}`), req.url).toString(), 303);
       }
-      if ((m = p.match(/^\/cases\/([\w]+)\/legal$/)) && req.method === 'POST') return enqueue(req, env, { job: 'case_legal', id: m[1], forum: String((await req.formData()).get('forum') || '') }, `/cases/${m[1]}?msg=legal`);
+      if ((m = p.match(/^\/cases\/([\w]+)\/narrative$/)) && req.method === 'POST') return enqueue(req, env, { job: 'case_narrative', id: m[1] }, `/cases/${m[1]}?msg=narrative#narrative`);
+      if ((m = p.match(/^\/cases\/([\w]+)\/edit$/)) && req.method === 'POST') { const f = await req.formData(); await D.updateCase(env, m[1], { title: String(f.get('title') || 'Untitled case').slice(0, 200), description: String(f.get('description') || '').slice(0, 2000), country: String(f.get('country') || '').slice(0, 120), period: String(f.get('period') || '').slice(0, 120) }, user); return Response.redirect(new URL(`/cases/${m[1]}`, req.url).toString(), 303); }
+      if ((m = p.match(/^\/sources\/([\w]+)\/case$/)) && req.method === 'POST') {
+        const f = await req.formData(); let cid = String(f.get('case_id') || '');
+        if (cid === '__new') cid = String(f.get('new_case') || '').trim() ? await D.createCase(env, String(f.get('new_case')).slice(0, 200), '', user) : '';
+        if (cid) await D.fileSource(env, m[1], cid, user);
+        return Response.redirect(new URL(cid ? `/cases/${cid}` : '/cases#unsorted', req.url).toString(), 303);
+      }
+      if ((m = p.match(/^\/cases\/([\w]+)\/legal$/)) && req.method === 'POST') return enqueue(req, env, { job: 'case_legal', id: m[1], forum: String((await req.formData().catch(() => new FormData())).get('forum') || '') }, `/cases/${m[1]}?msg=legal`);
       if ((m = p.match(/^\/cases\/([\w]+)$/))) return caseGroupPage(env, m[1], org, u.admin, url.searchParams.get('msg'));
       if ((m = p.match(/^\/cases\/([\w]+)\/delete$/)) && req.method === 'POST') {
         if (!u.admin) return refuse('Administrators only', 'Only an administrator can delete a case.', 403);
         await D.deleteCase(env, m[1], user); return Response.redirect(new URL('/cases', req.url).toString(), 303);
       }
-      if ((m = p.match(/^\/events\/([\w]+)\/(review|narrative|legal)$/)) && req.method === 'POST') return enqueue(req, env, { job: m[2], id: m[1], forum: String((await req.formData()).get('forum') || '') }, `/events/${m[1]}?msg=${m[2]}`);
+      if ((m = p.match(/^\/events\/([\w]+)\/(review|narrative|legal)$/)) && req.method === 'POST') return enqueue(req, env, { job: m[2], id: m[1], forum: String((await req.formData().catch(() => new FormData())).get('forum') || '') }, `/events/${m[1]}?msg=${m[2]}`);
       if ((m = p.match(/^\/queue\/([\w]+)\/code$/)) && req.method === 'POST') return enqueue(req, env, { job: 'code', id: m[1] }, '/?msg=code');
       if ((m = p.match(/^\/queue\/([\w]+)\/stop$/)) && req.method === 'POST') { await D.stopCoding(env, m[1], user); return Response.redirect(new URL('/?msg=stopped', req.url).toString(), 303); }
       if ((m = p.match(/^\/sources\/([\w]+)\/delete$/)) && req.method === 'POST') {
@@ -142,7 +151,7 @@ const MSG: Record<string, string> = {
   deleted: 'Deleted, with its file and everything coded from it.',
   wiped: 'Everything has been deleted. The workspace is empty.',
   review: 'The AI is checking this case. Refresh in a minute to see the legal review.',
-  narrative: 'The AI is writing the court narrative. Refresh in a minute.',
+  narrative: 'The AI is writing the narrative. Refresh in a minute or two.',
   legal: 'The AI is building the legal analysis. Refresh in a minute or two (a few minutes for a large case).',
   nokey: 'No AI is connected yet. Add your AI provider\'s key as the Cloudflare secret AI_API_KEY (see Admin for the settings).',
 };
@@ -156,6 +165,7 @@ async function home(env: Env, org: string, msg?: string | null, admin = false) {
   await env.DB.prepare("UPDATE sources SET queue_status='failed', notes=coalesce(notes,'') || '\nCoding stopped without finishing. The file may be too big. Try a smaller file, or Code now to retry.' WHERE queue_status='coding' AND (queue_started IS NULL OR queue_started < datetime('now','-20 minutes'))").run();
   const queue = (await env.DB.prepare("SELECT id,title,url,file_key,created_by,created_at,queue_status,notes FROM sources WHERE queue_status IN ('waiting','coding','failed','stopped') ORDER BY created_at").all()).results as any[];
   const drafts = await D.listBatches(env, 'draft') as any[];
+  const cases = await D.listCases(env);
   const events = (await D.listEvents(env) as any[]).slice(0, 6);
   return page('Home', `
 ${notice(msg)}<h1>${h(org)}</h1><p class="sub">Hand in testimonies and reports, check what is missing, and see who did what to whom.</p>
@@ -163,6 +173,8 @@ ${notice(msg)}<h1>${h(org)}</h1><p class="sub">Hand in testimonies and reports, 
  <div class="stat"><b>${s.events}</b><span>Events</span></div><div class="stat"><b>${s.acts}</b><span>Acts</span></div>
  <div class="stat"><b>${s.actors}</b><span>People and groups</span></div><div class="stat"><b>${s.sources}</b><span>Sources</span></div>
 </div>
+<h2>Cases</h2>
+${cases.length ? `<table><thead><tr><th>Case</th><th>Events</th><th>Sources</th></tr></thead><tbody>${cases.slice(0, 8).map((c: any) => `<tr><td><a href="/cases/${c.id}">${h(c.title)}</a></td><td>${c.events}</td><td>${c.sources}</td></tr>`).join('')}</tbody></table><p><a href="/cases">All cases</a> · <a href="/cases#new">Start a new case</a></p>` : `<div class="card"><strong>Start with a case.</strong> A case is one investigation or dossier. Create it, hand in your sources for it, and the AI codes them into events. <p style="margin-top:10px"><a class="btn" href="/cases#new">Start a case</a></p></div>`}
 <h2>Waiting for review (${drafts.length})</h2>
 ${drafts.length ? drafts.map(b => `<div class="card"><div class="row"><strong><a href="/batches/${b.id}">${h(b.source_title)}</a></strong>${badge('draft')}</div><p class="hint">Coded by ${h(b.created_by)} via ${h(b.via)} · ${h(b.created_at)}</p></div>`).join('') : '<p class="hint">Nothing to review.</p>'}
 <h2>Handed in, waiting to be coded (${queue.length})</h2>
@@ -184,12 +196,20 @@ const caseSelect = (cases: any[], selected?: string | null, none = 'No case') =>
 
 async function casesList(env: Env, org: string) {
   const cases = await D.listCases(env);
-  return page('Cases', `<h1>Cases</h1><p class="sub">A case groups events: one investigation, dossier or litigation file. An event can sit in more than one case.</p>
-${cases.length ? `<table><thead><tr><th>Case</th><th>Events</th><th>Sources</th><th>Period</th></tr></thead><tbody>${cases.map(c => `<tr><td><a href="/cases/${c.id}">${h(c.title)}</a>${c.description ? `<br><span class="hint">${h(c.description)}</span>` : ''}</td><td>${c.events}</td><td>${c.sources}</td><td>${h([c.first_date, c.last_date].filter(Boolean).filter((v: string, i: number, a: string[]) => a.indexOf(v) === i).join(' to '))}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No cases yet.</p>'}
-<h2>New case</h2>
+  const loose = (await D.listEvents(env, 'none') as any[]).length;
+  const unsorted = await D.unsortedSources(env);
+  return page('Cases', `<h1>Cases</h1><p class="sub">A case is one investigation, dossier or litigation file. Hand your sources in to a case, and the AI codes them into the events inside it. An event can also sit in more than one case.</p>
+<p><a class="btn" href="#new">Start a new case</a></p>
+${cases.length ? `<table><thead><tr><th>Case</th><th>Events</th><th>Sources</th><th>Period</th></tr></thead><tbody>${cases.map(c => `<tr><td><a href="/cases/${c.id}">${h(c.title)}</a>${c.description || c.country ? `<br><span class="hint">${h([c.country, c.description].filter(Boolean).join(' · '))}</span>` : ''}</td><td>${c.events}</td><td>${c.sources}</td><td>${h(c.period || [c.first_date, c.last_date].filter(Boolean).filter((v: string, i: number, a: string[]) => a.indexOf(v) === i).join(' to '))}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No cases yet.</p>'}
+<h2 id="unsorted">Unsorted</h2>
+<p class="hint">Sources handed in without a case, and events that are in no case yet. File them when you know where they belong.</p>
+${loose ? `<p><a href="/events?case=none">${loose} event${loose > 1 ? 's' : ''} in no case</a></p>` : ''}
+${unsorted.length ? `<table><thead><tr><th>Source</th><th>Status</th><th>File it under</th></tr></thead><tbody>${unsorted.map(u => `<tr><td>${h(u.title)}<br><span class="hint">${h(u.created_at)}</span></td><td>${badge(u.queue_status || 'coded')}</td><td><form method="post" action="/sources/${u.id}/case" class="row">${caseSelect(cases, null, 'Choose a case…').replace(/id="case_id"/, `id="cs_${u.id}"`).replace(/id="newcase"/, `id="nc_${u.id}"`).replace(/getElementById\('newcase'\)/, `getElementById('nc_${u.id}')`).replace(/id="new_case"/, `id="ncn_${u.id}"`).replace(/for="new_case"/, `for="ncn_${u.id}"`)}<button class="btn ghost">File</button></form></td></tr>`).join('')}</tbody></table>` : (loose ? '' : '<p class="hint">Nothing unsorted.</p>')}
+<h2 id="new">New case</h2>
 <form class="card" method="post" action="/cases">
  <label for="title">Name</label><input id="title" name="title" required placeholder="e.g. Goma, February 2025">
- <label for="description">What it covers (optional)</label><input id="description" name="description" placeholder="e.g. M23 killings after the capture of Goma">
+ <label for="description">What it covers</label><input id="description" name="description" placeholder="e.g. M23 killings after the capture of Goma">
+ <div class="grid2"><div><label for="country">Country (optional)</label><input id="country" name="country" placeholder="e.g. DR Congo"></div><div><label for="period">Period (optional)</label><input id="period" name="period" placeholder="e.g. January to March 2025"></div></div>
  <p><button class="btn">Create the case</button></p>
 </form>`, '/cases', org);
 }
@@ -200,21 +220,58 @@ async function caseGroupPage(env: Env, id: string, org: string, admin = false, m
   const { case: c, events, sources, people } = g as any;
   const others = (await D.listEvents(env) as any[]).filter(e => !events.some((x: any) => x.id === e.id));
   const legal = await D.latestCaseLegalAnalysis(env, id);
+  const narrative = await D.latestCaseNarrative(env, id);
+  const files = await D.caseFiles(env, id);
+  // Every act across the case, in date order, labelled with its event
+  const acts = files.flatMap((f: any) => f.acts.map((a: any) => ({ ...a, event_title: f.event.title, event_id: f.event.id })))
+    .sort((a: any, b: any) => (a.date_start ? 0 : 1) - (b.date_start ? 0 : 1) || String(a.date_start || '').localeCompare(String(b.date_start || '')));
+  const checks = files.flatMap((f: any) => f.checks.map((k: any) => ({ ...k, act: `${f.event.title}${k.act ? ': ' + k.act : ''}` })));
+  const nActs = acts.length;
+  const tabs = [['sources', 'Sources'], ['events', 'Events'], ['map', 'Map'], ['timeline', 'Timeline'], ['narrative', 'Narrative'], ['gaps', "What's missing"], ['legal', 'Legal analysis']];
   return page(c.title, `${notice(msg)}<p class="hint noprint"><a href="/cases">Cases</a> / ${h(c.title)}</p>
-<h1>${h(c.title)}</h1>${c.description ? `<p class="sub">${h(c.description)}</p>` : ''}
-<div class="grid"><div class="stat"><b>${events.length}</b><span>Events</span></div><div class="stat"><b>${events.reduce((n: number, e: any) => n + e.acts, 0)}</b><span>Acts</span></div><div class="stat"><b>${people.length}</b><span>People and groups</span></div><div class="stat"><b>${sources.length}</b><span>Sources</span></div></div>
-<p class="row"><a class="btn" href="/upload?case=${c.id}">Hand in sources for this case</a><span class="hint">The AI links new testimonies to the events already here, so 5 accounts of one massacre stay one event.</span></p>
-<h2>Events</h2>${eventsTable(events, { removeFrom: c.id })}
-${others.length ? `<form method="post" action="/events/${others[0].id}/cases" class="row" onsubmit="this.action='/events/'+this.querySelector('[name=ev]').value+'/cases'" style="margin-top:12px"><input type="hidden" name="case_id" value="${c.id}"><input type="hidden" name="back" value="/cases/${c.id}"><label for="ev" style="margin:0">Add an event</label><select id="ev" name="ev" style="width:auto;max-width:100%">${others.map(e => `<option value="${e.id}">${h(e.title)}</option>`).join('')}</select><button class="btn ghost">Add</button></form>` : ''}
-<h2 id="legal">Legal analysis of the whole case</h2>
-<p class="hint">The AI reads every event in this case together. That's where patterns show: a widespread or systematic attack, the same unit or commander across incidents. Each event also has its own analysis on its page.</p>
-${events.length ? `<form method="post" action="/cases/${c.id}/legal" class="row noprint" style="margin:0 0 10px"><label for="lforum" style="margin:0">Focus</label><select id="lforum" name="forum" style="width:auto"><option value="">All realistic forums</option><option>International Criminal Court</option><option>African Commission on Human and Peoples' Rights</option><option>African Court on Human and Peoples' Rights</option><option>UN special procedures</option><option>National courts</option><option>Universal jurisdiction</option></select><button class="btn">${legal ? 'Run again' : 'Build the case analysis'}</button><a href="javascript:print()">Print or save as PDF</a></form>` : '<p class="hint">Add events first.</p>'}
-${legal ? legalSection(legal) : ''}
-<h2>Sources</h2>
-${sources.length ? `<table><thead><tr><th>Source</th><th>Type</th><th>Status</th></tr></thead><tbody>${sources.map((s: any) => `<tr><td>${h(s.title)}</td><td>${h(String(s.kind || '').replace(/_/g, ' '))}</td><td>${badge(s.queue_status || 'coded')}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No sources yet.</p>'}
-<h2>People and groups</h2>
+<h1>${h(c.title)}</h1>
+${c.description || c.country || c.period ? `<p class="sub">${h([c.description, c.country, c.period].filter(Boolean).join(' · '))}</p>` : ''}
+<div class="grid"><div class="stat"><b>${events.length}</b><span>Events</span></div><div class="stat"><b>${nActs}</b><span>Acts</span></div><div class="stat"><b>${people.length}</b><span>People and groups</span></div><div class="stat"><b>${sources.length}</b><span>Sources</span></div></div>
+<nav class="casetabs noprint" aria-label="This case">${tabs.map(([k, l]) => `<a href="#${k}">${l}</a>`).join('')}<a href="javascript:print()">Print</a></nav>
+
+<h2 id="sources">Sources</h2>
+<p class="row noprint"><a class="btn" href="/upload?case=${c.id}">Hand in sources for this case</a><span class="hint">Several at once is fine. The AI adds new accounts to the events already here, so 5 testimonies about one massacre stay one event.</span></p>
+${sources.length ? `<table><thead><tr><th>Source</th><th>Type</th><th>Handed in</th><th>Status</th></tr></thead><tbody>${sources.map((s: any) => `<tr><td>${h(s.title)}</td><td>${h(String(s.kind || '').replace(/_/g, ' '))}</td><td><span class="hint">${h(s.created_at)}</span></td><td>${badge(s.queue_status || 'coded')}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No sources yet.</p>'}
+
+<h2 id="events">Events</h2>
+<p class="hint">Each event is one incident. Open one for its own map, narrative and legal analysis.</p>
+${eventsTable(events, { removeFrom: c.id })}
+${others.length ? `<form method="post" action="/events/${others[0].id}/cases" class="row noprint" onsubmit="this.action='/events/'+this.querySelector('[name=ev]').value+'/cases'" style="margin-top:12px"><input type="hidden" name="case_id" value="${c.id}"><input type="hidden" name="back" value="/cases/${c.id}#events"><label for="ev" style="margin:0">Add an event from elsewhere</label><select id="ev" name="ev" style="width:auto;max-width:100%">${others.map(e => `<option value="${e.id}">${h(e.title)}</option>`).join('')}</select><button class="btn ghost">Add</button></form>` : ''}
+
+<h2 id="map">Who did what to whom</h2>
+${acts.length ? networkSvg(acts) : '<p class="hint">No acts yet.</p>'}
+<h3>People and groups</h3>
 ${people.length ? `<p>${people.map((p: any) => `<a class="chip" href="/actors/${p.id}">${h(p.name)} <span class="hint">(${h(String(p.roles).replace(/,/g, ', '))})</span></a>`).join(' ')}</p>` : '<p class="hint">None yet.</p>'}
-${admin ? `<details class="noprint" style="margin-top:28px"><summary class="hint">Delete this case</summary><form method="post" action="/cases/${c.id}/delete" style="margin-top:8px"><p class="hint">Removes the grouping only. The events, sources and records stay.</p><button class="btn bad">Delete the case</button></form></details>` : ''}`, '/cases', org);
+
+<h2 id="timeline">Timeline</h2>
+${acts.length ? `<ol class="timeline">${acts.map((a: any) => `<li><span class="when">${h(a.date_text || 'Date unknown')}</span> <span class="where">${h(a.place_name || '')}</span><br>${h(actLabel(a))}: ${h(a.participants.filter((p: any) => p.role === 'perpetrator' || p.role === 'commander').map((p: any) => p.name).join(', ') || 'perpetrator unknown')} → ${h(a.participants.filter((p: any) => p.role === 'victim').map((p: any) => p.name).join(', ') || 'victims not recorded')}<br><a class="hint" href="/events/${a.event_id}">${h(a.event_title)}</a></li>`).join('')}</ol>` : '<p class="hint">No acts yet.</p>'}
+
+<h2 id="narrative">Narrative</h2>
+${events.length ? `<form method="post" action="/cases/${c.id}/narrative" class="noprint" style="margin:0 0 10px"><button class="btn ghost">${narrative ? 'Rewrite' : 'Write'} the narrative of the whole case with the AI</button></form>` : ''}
+<div class="card">${narrative ? `<p class="hint">${h(narrative.title || 'Narrative')} · written by ${h(narrative.created_by)} via ${h(narrative.via)} · ${h(narrative.created_at)}</p>${savedNarrative(narrative)}` : (acts.length ? `<p class="hint">Drafted automatically from the records, in date order. Use the button above for one written by the AI.</p>${autoNarrative(acts)}` : '<p class="hint">Nothing to tell yet.</p>')}</div>
+
+<h2 id="gaps">What's missing</h2>
+<p class="hint">Automatic checks across every event in the case. For witness questions and court readiness, open an event and use "Check this case".</p>
+${checksList(checks)}
+
+<h2 id="legal">Legal analysis of the whole case</h2>
+<p class="hint">The AI reads every event together. That's where patterns show: a widespread or systematic attack, the same unit or commander across incidents, which events support which charge. Each event also has its own, act-by-act analysis on its page.</p>
+${events.length ? `<form method="post" action="/cases/${c.id}/legal" class="row noprint" style="margin:0 0 10px"><label for="lforum" style="margin:0">Focus</label><select id="lforum" name="forum" style="width:auto"><option value="">All realistic forums</option><option>International Criminal Court</option><option>African Commission on Human and Peoples\' Rights</option><option>African Court on Human and Peoples\' Rights</option><option>UN special procedures</option><option>National courts</option><option>Universal jurisdiction</option></select><button class="btn">${legal ? 'Run again' : 'Build the case analysis'}</button></form>` : '<p class="hint">Add events first.</p>'}
+${legal ? legalSection(legal) : ''}
+
+<details class="noprint" style="margin-top:36px"><summary class="hint">Edit this case</summary>
+<form class="card" method="post" action="/cases/${c.id}/edit" style="margin-top:10px">
+ <label for="et">Name</label><input id="et" name="title" required value="${h(c.title)}">
+ <label for="ed">What it covers</label><input id="ed" name="description" value="${h(c.description || '')}">
+ <div class="grid2"><div><label for="ec">Country</label><input id="ec" name="country" value="${h(c.country || '')}"></div><div><label for="ep">Period</label><input id="ep" name="period" value="${h(c.period || '')}"></div></div>
+ <p><button class="btn ghost">Save</button></p>
+</form></details>
+${admin ? `<details class="noprint" style="margin-top:12px"><summary class="hint">Delete this case</summary><form method="post" action="/cases/${c.id}/delete" style="margin-top:8px"><p class="hint">Removes the grouping, its narrative and its legal analysis. The events, sources and records stay.</p><button class="btn bad">Delete the case</button></form></details>` : ''}`, '/cases', org);
 }
 
 function uploadForm(org: string, done?: string, cases: any[] = [], caseId?: string | null) {
@@ -222,7 +279,7 @@ function uploadForm(org: string, done?: string, cases: any[] = [], caseId?: stri
 <h1>Hand in a source</h1><p class="sub">A report, press release, written testimony, or the transcript of an oral testimony. It goes into the queue, and the AI codes it into events, acts and people for review.</p>
 ${done ? `<div class="card" role="status" style="background:var(--accent-bg)"><strong>Received.</strong> ${h(done)} <a href="/">See the queue</a>.</div>` : ''}
 <form class="card" method="post" enctype="multipart/form-data">
- <label for="case_id">Case</label>${caseSelect(cases, caseId)}<p class="hint">Hand several testimonies about the same events in to one case: the AI adds each new account to the events already recorded there.</p>
+ <label for="case_id">Case</label>${caseSelect(cases, caseId, 'Unsorted: file it in a case later')}<p class="hint">Hand several testimonies about the same events in to one case: the AI adds each new account to the events already recorded there.</p>
  <label for="title">Title</label><input id="title" name="title" required placeholder="e.g. Testimony of a market trader, Goma">
  <label for="kind">Type</label><select id="kind" name="kind"><option value="report">Report or press release</option><option value="written_testimony">Written testimony</option><option value="oral_testimony">Oral testimony (transcript)</option><option value="document">Other document</option><option value="media">Photo or video</option></select>
  <label for="author_org">From</label><input id="author_org" name="author_org" placeholder="Organisation or person who produced it">
@@ -252,7 +309,7 @@ async function eventsList(env: Env, org: string, caseId?: string | null) {
   const cases = await D.listCases(env);
   const cur = cases.find(c => c.id === caseId);
   return page('Events', `<h1>Events</h1><p class="sub">An event is one incident: what happened, when and where. Its acts say who did what to whom. Group events into <a href="/cases">cases</a>.</p>
-${cases.length ? `<form method="get" class="row noprint" style="margin:0 0 14px"><label for="fcase" style="margin:0">Case</label><select id="fcase" name="case" style="width:auto" onchange="this.form.submit()"><option value="">All events</option>${cases.map(c => `<option value="${c.id}"${c.id === caseId ? ' selected' : ''}>${h(c.title)}</option>`).join('')}</select><noscript><button class="btn ghost">Show</button></noscript>${cur ? `<a href="/cases/${cur.id}">Open the case</a>` : ''}</form>` : ''}
+${cases.length ? `<form method="get" class="row noprint" style="margin:0 0 14px"><label for="fcase" style="margin:0">Case</label><select id="fcase" name="case" style="width:auto" onchange="this.form.submit()"><option value="">All events</option><option value="none"${caseId === 'none' ? ' selected' : ''}>In no case</option>${cases.map(c => `<option value="${c.id}"${c.id === caseId ? ' selected' : ''}>${h(c.title)}</option>`).join('')}</select><noscript><button class="btn ghost">Show</button></noscript>${cur ? `<a href="/cases/${cur.id}">Open the case</a>` : ''}</form>` : ''}
 ${eventsTable(await D.listEvents(env, caseId) as any[])}`, '/events', org);
 }
 

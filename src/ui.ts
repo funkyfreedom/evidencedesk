@@ -56,6 +56,9 @@ textarea{min-height:140px}.hint{color:var(--muted);font-size:14px;margin:2px 0 0
 .net svg{min-width:760px;width:100%;height:auto;display:block}
 .legend{font-size:14px;color:var(--muted);margin:6px 0}.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin:0 4px 0 12px;vertical-align:-1px}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.row select{width:auto;max-width:100%}
+.casetabs{position:sticky;top:60px;z-index:4;display:flex;gap:4px;overflow-x:auto;background:var(--bg);padding:8px 0;margin:18px 0 0;border-bottom:1px solid var(--line)}.casetabs a{white-space:nowrap;padding:8px 12px;border-radius:8px;text-decoration:none;font-size:15px}.casetabs a:hover{background:#e9eef3}
+h2[id]{scroll-margin-top:120px}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}@media (max-width:600px){.grid2{grid-template-columns:minmax(0,1fr)}}
 .toc{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 0}.toc a{font-size:14px}
 footer.site{max-width:1100px;margin:auto;padding:24px 16px 120px;color:var(--muted);font-size:14px;border-top:1px solid var(--line)}
 nav.bottom{display:none}
@@ -78,7 +81,7 @@ nav.bottom{display:none}
 @media print{header.top,nav.bottom,footer.site,.noprint{display:none!important}main{padding:0}body{background:#fff}.card{border:0;padding:0}}
 `;
 
-const NAV = [['/', 'Home', '⌂'], ['/upload', 'Hand in', '＋'], ['/cases', 'Cases', '▣'], ['/events', 'Events', '▤'], ['/actors', 'People', '◉'], ['/decisions', 'Decisions', '§'], ['/search', 'Search', '⌕'], ['/admin', 'Admin', '⚙']];
+const NAV = [['/', 'Home', '⌂'], ['/cases', 'Cases', '▣'], ['/upload', 'Hand in', '＋'], ['/events', 'Events', '▤'], ['/actors', 'People', '◉'], ['/decisions', 'Decisions', '§'], ['/search', 'Search', '⌕'], ['/admin', 'Admin', '⚙']];
 const BOTTOM = NAV.filter(n => n[0] !== '/decisions' && n[0] !== '/admin' && n[0] !== '/actors');
 
 export function page(title: string, body: string, path = '/', org = 'Evidence Desk') {

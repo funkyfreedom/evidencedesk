@@ -337,7 +337,7 @@ export async function listEvents(env: Env, caseId?: string | null) {
        (SELECT json_group_array(json_object('id', x.id, 'title', x.title)) FROM (${EVENT_SOURCES}) x) AS sources,
        (SELECT json_group_array(json_object('id', c.id, 'title', c.title)) FROM case_events ce JOIN cases c ON c.id=ce.case_id WHERE ce.event_id=e.id) AS cases
      FROM events e LEFT JOIN places p ON p.id=e.place_id
-     WHERE ?1 IS NULL OR e.id IN (SELECT event_id FROM case_events WHERE case_id=?1)
+     WHERE ?1 IS NULL OR (?1 = 'none' AND e.id NOT IN (SELECT event_id FROM case_events)) OR e.id IN (SELECT event_id FROM case_events WHERE case_id=?1)
      ORDER BY e.date_start DESC, e.created_at DESC`
   ).bind(caseId || null).all()).results as any[];
   for (const r of rows) { r.sources = JSON.parse(r.sources || '[]'); r.cases = JSON.parse(r.cases || '[]'); }
@@ -370,13 +370,48 @@ export async function getCase(env: Env, id: string) {
      WHERE ce.case_id=? GROUP BY ac.id ORDER BY ac.name`).bind(id).all()).results as any[];
   return { case: c, events, sources, people };
 }
-export async function createCase(env: Env, title: string, description: string, who: string) {
+export async function createCase(env: Env, title: string, description: string, who: string, extra: { country?: string; period?: string } = {}) {
   const id = newId('case');
   await env.DB.batch([
-    env.DB.prepare('INSERT INTO cases (id,title,description,created_by) VALUES (?,?,?,?)').bind(id, title, description || null, who),
+    env.DB.prepare('INSERT INTO cases (id,title,description,created_by,country,period) VALUES (?,?,?,?,?,?)').bind(id, title, description || null, who, extra.country || null, extra.period || null),
     env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind(who, 'web', 'create', 'case', id, title),
   ]);
   return id;
+}
+export async function updateCase(env: Env, id: string, f: { title: string; description?: string; country?: string; period?: string }, who: string) {
+  await env.DB.batch([
+    env.DB.prepare('UPDATE cases SET title=?, description=?, country=?, period=? WHERE id=?').bind(f.title, f.description || null, f.country || null, f.period || null, id),
+    env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id) VALUES (?,?,?,?,?)').bind(who, 'web', 'update', 'case', id),
+  ]);
+}
+// Files a source under a case: the source and every event coded from it join the case
+export async function fileSource(env: Env, sourceId: string, caseId: string, who: string) {
+  await env.DB.batch([
+    env.DB.prepare('UPDATE sources SET case_id=? WHERE id=?').bind(caseId, sourceId),
+    env.DB.prepare(`INSERT OR IGNORE INTO case_events (case_id, event_id) SELECT ?1, id FROM events WHERE batch_id IN (SELECT id FROM batches WHERE source_id=?2)
+      UNION SELECT ?1, event_id FROM acts WHERE batch_id IN (SELECT id FROM batches WHERE source_id=?2)`).bind(caseId, sourceId),
+    env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind(who, 'web', 'file', 'source', sourceId, caseId),
+  ]);
+}
+export async function unsortedSources(env: Env) {
+  return (await env.DB.prepare("SELECT id, title, kind, queue_status, created_at FROM sources WHERE case_id IS NULL ORDER BY created_at DESC").all()).results as any[];
+}
+export async function saveCaseNarrative(env: Env, caseId: string, n: any, who: string, via: string) {
+  if (!n?.body) throw new Error('The AI returned no narrative text.');
+  const id = newId('nar');
+  await env.DB.prepare('INSERT INTO case_narratives (id,case_id,title,body,footnotes,created_by,via) VALUES (?,?,?,?,?,?,?)')
+    .bind(id, caseId, n.title ?? null, n.body, JSON.stringify(n.footnotes || []), who, via).run();
+  return { narrative_id: id };
+}
+export async function latestCaseNarrative(env: Env, caseId: string) {
+  const r = await env.DB.prepare('SELECT * FROM case_narratives WHERE case_id=? ORDER BY created_at DESC LIMIT 1').bind(caseId).first<any>();
+  return r ? { ...r, footnotes: JSON.parse(r.footnotes || '[]') } : null;
+}
+export async function caseFiles(env: Env, caseId: string, limit = 60) {
+  const ids = (await env.DB.prepare('SELECT e.id FROM events e JOIN case_events ce ON ce.event_id=e.id WHERE ce.case_id=? ORDER BY e.date_start, e.created_at LIMIT ?').bind(caseId, limit).all<any>()).results;
+  const out: any[] = [];
+  for (const r of ids) { const cf = await getCaseFile(env, r.id); if (cf) out.push(cf); }
+  return out;
 }
 export async function setCaseEvent(env: Env, caseId: string, eventId: string, add: boolean, who: string) {
   await env.DB.batch([
@@ -389,6 +424,7 @@ export async function deleteCase(env: Env, caseId: string, who: string) {
   await env.DB.batch([
     env.DB.prepare('DELETE FROM case_events WHERE case_id=?').bind(caseId),
     env.DB.prepare('DELETE FROM case_legal_analyses WHERE case_id=?').bind(caseId),
+    env.DB.prepare('DELETE FROM case_narratives WHERE case_id=?').bind(caseId),
     env.DB.prepare('UPDATE sources SET case_id=NULL WHERE case_id=?').bind(caseId),
     env.DB.prepare('DELETE FROM cases WHERE id=?').bind(caseId),
     env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id) VALUES (?,?,?,?,?)').bind(who, 'web', 'delete', 'case', caseId),
