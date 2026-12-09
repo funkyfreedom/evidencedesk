@@ -12,6 +12,7 @@ import m0007 from '../migrations/0007_case_legal.sql';
 import m0008 from '../migrations/0008_case_hub.sql';
 import m0009 from '../migrations/0009_case_suggestions.sql';
 import m0010 from '../migrations/0010_stale.sql';
+import m0011 from '../migrations/0011_withdraw.sql';
 
 const MIGRATIONS: [string, string][] = [
   ['0001_init', m0001],
@@ -24,6 +25,7 @@ const MIGRATIONS: [string, string][] = [
   ['0008_case_hub', m0008],
   ['0009_case_suggestions', m0009],
   ['0010_stale', m0010],
+  ['0011_withdraw', m0011],
 ];
 
 let done = false;

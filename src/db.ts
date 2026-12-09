@@ -240,7 +240,7 @@ export async function getBatch(env: Env, id: string) {
     OR id IN (SELECT a.event_id FROM acts a JOIN evidence ev ON ev.target_type='act' AND ev.target_id=a.id WHERE ev.batch_id=?1)
     ORDER BY date_start, created_at`).bind(id).all<any>();
   const files: any[] = [];
-  for (const e of events) files.push(await getCaseFile(env, e.id));
+  for (const e of events) files.push(await getCaseFile(env, e.id, { all: true }));
   const { results: actors } = await env.DB.prepare('SELECT * FROM actors WHERE batch_id=? ORDER BY kind, name').bind(id).all();
   return { batch: { ...batch, flags: JSON.parse(batch.flags || '[]') }, events: files, actors };
 }
@@ -256,16 +256,20 @@ export async function decideBatch(env: Env, id: string, decision: 'approve' | 'r
   return { batch_id: id, status };
 }
 
+// Records that are out of the record: rejected with their batch, dropped at review, or withdrawn later.
+// They stay in the database as history, but no map, timeline, check or analysis uses them.
+export const OUT = "('rejected','dropped','withdrawn')";
+
 // ---------- case file + automatic gap checks ----------
 const GRAVE = new Set(['killing', 'summary_execution', 'killing_indiscriminate', 'torture', 'beating', 'sexual_violence', 'rape', 'mass_grave']);
 const DIRECT = new Set(['eyewitness', 'victim', 'video', 'photo', 'medical']);
 
-export async function getCaseFile(env: Env, eventId: string) {
+export async function getCaseFile(env: Env, eventId: string, opts: { all?: boolean } = {}) {
   const db = env.DB;
   const event = await db.prepare('SELECT e.*, p.name AS place_name FROM events e LEFT JOIN places p ON p.id=e.place_id WHERE e.id=?').bind(eventId).first<any>();
   if (!event) return null;
   const { results: acts } = await db.prepare(
-    'SELECT a.*, p.name AS place_name, v.label AS act_label FROM acts a LEFT JOIN places p ON p.id=a.place_id LEFT JOIN vocab v ON v.kind=\'act_type\' AND v.code=a.act_type WHERE a.event_id=? ORDER BY a.date_start IS NULL, a.date_precision IN (\'approx\',\'unknown\',\'month\',\'year\'), a.date_start, a.created_at'
+    'SELECT a.*, p.name AS place_name, v.label AS act_label FROM acts a LEFT JOIN places p ON p.id=a.place_id LEFT JOIN vocab v ON v.kind=\'act_type\' AND v.code=a.act_type WHERE a.event_id=? ' + (opts.all ? '' : `AND a.status NOT IN ${OUT} `) + 'ORDER BY a.date_start IS NULL, a.date_precision IN (\'approx\',\'unknown\',\'month\',\'year\'), a.date_start, a.created_at'
   ).bind(eventId).all<any>();
   for (const a of acts) {
     a.participants = (await db.prepare('SELECT pa.role, pa.role_detail, pa.confidence, ac.id AS actor_id, ac.name, ac.kind, ac.count_min, ac.count_max, ac.identified_count FROM participations pa JOIN actors ac ON ac.id=pa.actor_id WHERE pa.act_id=?').bind(a.id).all()).results;
@@ -332,12 +336,12 @@ const EVENT_SOURCES = `SELECT DISTINCT s.id, s.title FROM evidence ev JOIN sourc
 export async function listEvents(env: Env, caseId?: string | null) {
   const rows = (await env.DB.prepare(
     `SELECT e.id, e.title, e.date_text, e.date_start, e.status, p.name AS place_name,
-       (SELECT count(*) FROM acts a WHERE a.event_id=e.id) AS acts,
+       (SELECT count(*) FROM acts a WHERE a.event_id=e.id AND a.status NOT IN ${OUT}) AS acts,
        (SELECT readiness FROM case_reviews r WHERE r.event_id=e.id ORDER BY created_at DESC LIMIT 1) AS readiness,
        (SELECT json_group_array(json_object('id', x.id, 'title', x.title)) FROM (${EVENT_SOURCES}) x) AS sources,
        (SELECT json_group_array(json_object('id', c.id, 'title', c.title)) FROM case_events ce JOIN cases c ON c.id=ce.case_id WHERE ce.event_id=e.id) AS cases
      FROM events e LEFT JOIN places p ON p.id=e.place_id
-     WHERE ?1 IS NULL OR (?1 = 'none' AND e.id NOT IN (SELECT event_id FROM case_events)) OR e.id IN (SELECT event_id FROM case_events WHERE case_id=?1)
+     WHERE e.status NOT IN ${OUT} AND (?1 IS NULL OR (?1 = 'none' AND e.id NOT IN (SELECT event_id FROM case_events)) OR e.id IN (SELECT event_id FROM case_events WHERE case_id=?1))
      ORDER BY e.date_start DESC, e.created_at DESC`
   ).bind(caseId || null).all()).results as any[];
   for (const r of rows) { r.sources = JSON.parse(r.sources || '[]'); r.cases = JSON.parse(r.cases || '[]'); }
@@ -367,7 +371,7 @@ export async function getCase(env: Env, id: string) {
      ORDER BY created_at`).bind(id).all()).results as any[];
   const people = (await env.DB.prepare(`SELECT ac.id, ac.name, ac.kind, group_concat(DISTINCT p.role) AS roles FROM participations p
      JOIN actors ac ON ac.id=p.actor_id JOIN acts a ON a.id=p.act_id JOIN case_events ce ON ce.event_id=a.event_id
-     WHERE ce.case_id=? GROUP BY ac.id ORDER BY ac.name`).bind(id).all()).results as any[];
+     WHERE ce.case_id=? AND a.status NOT IN ${OUT} GROUP BY ac.id ORDER BY ac.name`).bind(id).all()).results as any[];
   return { case: c, events, sources, people };
 }
 export async function createCase(env: Env, title: string, description: string, who: string, extra: { country?: string; period?: string } = {}) {
@@ -408,7 +412,7 @@ export async function latestCaseNarrative(env: Env, caseId: string) {
   return r ? { ...r, footnotes: JSON.parse(r.footnotes || '[]') } : null;
 }
 export async function caseFiles(env: Env, caseId: string, limit = 60) {
-  const ids = (await env.DB.prepare('SELECT e.id FROM events e JOIN case_events ce ON ce.event_id=e.id WHERE ce.case_id=? ORDER BY e.date_start, e.created_at LIMIT ?').bind(caseId, limit).all<any>()).results;
+  const ids = (await env.DB.prepare(`SELECT e.id FROM events e JOIN case_events ce ON ce.event_id=e.id WHERE ce.case_id=? AND e.status NOT IN ${OUT} ORDER BY e.date_start, e.created_at LIMIT ?`).bind(caseId, limit).all<any>()).results;
   const out: any[] = [];
   for (const r of ids) { const cf = await getCaseFile(env, r.id); if (cf) out.push(cf); }
   return out;
@@ -450,7 +454,7 @@ export async function whoDidWhat(env: Env, actorId: string) {
        (SELECT count(*) FROM evidence ev WHERE ev.target_type='act' AND ev.target_id=a.id) AS evidence_count
      FROM participations pa JOIN acts a ON a.id=pa.act_id JOIN events e ON e.id=a.event_id
      LEFT JOIN places pl ON pl.id=a.place_id LEFT JOIN vocab v ON v.kind='act_type' AND v.code=a.act_type
-     WHERE pa.actor_id=? ORDER BY a.date_start`
+     WHERE pa.actor_id=? AND a.status NOT IN ${OUT} AND e.status NOT IN ${OUT} ORDER BY a.date_start`
   ).bind(actorId).all();
   return { actor, acts: results };
 }
@@ -458,8 +462,8 @@ export async function whoDidWhat(env: Env, actorId: string) {
 export async function stats(env: Env) {
   const one = async (sql: string) => ((await env.DB.prepare(sql).first<any>())?.n ?? 0);
   return {
-    events: await one('SELECT count(*) n FROM events'),
-    acts: await one('SELECT count(*) n FROM acts'),
+    events: await one(`SELECT count(*) n FROM events WHERE status NOT IN ${OUT}`),
+    acts: await one(`SELECT count(*) n FROM acts WHERE status NOT IN ${OUT}`),
     actors: await one('SELECT count(*) n FROM actors'),
     sources: await one('SELECT count(*) n FROM sources'),
     drafts: await one("SELECT count(*) n FROM batches WHERE status='draft'"),
@@ -659,7 +663,7 @@ export async function eventsDigest(env: Env, scope: 'unsorted' | 'all', limit = 
       (SELECT group_concat(DISTINCT s.title) FROM evidence ev JOIN sources s ON s.id=ev.source_id WHERE (ev.target_type='event' AND ev.target_id=e.id) OR (ev.target_type='act' AND ev.target_id IN (SELECT id FROM acts WHERE event_id=e.id))) AS sources,
       (SELECT group_concat(c.title, ' | ') FROM case_events ce JOIN cases c ON c.id=ce.case_id WHERE ce.event_id=e.id) AS in_cases
     FROM events e LEFT JOIN places p ON p.id=e.place_id
-    WHERE ?1 = 'all' OR e.id NOT IN (SELECT event_id FROM case_events)
+    WHERE e.status NOT IN ${OUT} AND (?1 = 'all' OR e.id NOT IN (SELECT event_id FROM case_events))
     ORDER BY e.date_start, e.created_at LIMIT ?2`).bind(scope, limit).all()).results as any[];
 }
 export async function saveCaseSuggestion(env: Env, scope: string, payload: any, who: string, via: string) {
@@ -676,4 +680,66 @@ export async function pendingCaseSuggestion(env: Env) {
 }
 export async function closeCaseSuggestion(env: Env, id: string, status: 'applied' | 'dismissed') {
   await env.DB.prepare('UPDATE case_suggestions SET status=? WHERE id=?').bind(status, id).run();
+}
+
+// ---------- review item by item, and withdrawal ----------
+// Approve a draft keeping only the ticked events and acts; the rest is dropped, with the reason, and kept as history.
+export async function decideBatchItems(env: Env, batchId: string, keepEvents: string[], keepActs: string[], note: string, who: string) {
+  const b: any = await getBatch(env, batchId);
+  if (!b || b.batch.status !== 'draft') return null;
+  const stmts: D1PreparedStatement[] = [];
+  let dropped = 0;
+  for (const cf of b.events) {
+    const e = cf.event, ownEvent = e.batch_id === batchId;
+    const keepE = keepEvents.includes(e.id);
+    if (ownEvent) {
+      stmts.push(env.DB.prepare(`UPDATE events SET status=?, status_note=?, status_by=?, status_at=datetime('now') WHERE id=?`).bind(keepE ? 'approved' : 'dropped', keepE ? null : (note || null), who, e.id));
+      if (!keepE) dropped++;
+    }
+    for (const a of cf.acts) {
+      if (a.batch_id !== batchId) continue;
+      const keepA = keepE && keepActs.includes(a.id);
+      stmts.push(env.DB.prepare(`UPDATE acts SET status=?, status_note=?, status_by=?, status_at=datetime('now') WHERE id=?`).bind(keepA ? 'approved' : 'dropped', keepA ? null : (note || null), who, a.id));
+      if (!keepA) dropped++;
+    }
+  }
+  for (const t of ['actors', 'places', 'decisions']) stmts.push(env.DB.prepare(`UPDATE ${t} SET status='approved' WHERE batch_id=?`).bind(batchId));
+  stmts.push(env.DB.prepare(`UPDATE batches SET status='approved', reviewed_by=?, reviewed_at=datetime('now') WHERE id=?`).bind(who, batchId));
+  stmts.push(env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind(who, 'web', 'approve_items', 'batch', batchId, `${dropped} items dropped${note ? ': ' + note : ''}`));
+  await env.DB.batch(stmts);
+  return { dropped };
+}
+
+// Withdraw an approved event or act: it leaves the record, stays in the history, and write-ups based on it go out of date.
+export async function withdraw(env: Env, kind: 'event' | 'act', id: string, note: string, who: string) {
+  const row: any = kind === 'event' ? await env.DB.prepare('SELECT id FROM events WHERE id=?').bind(id).first() : await env.DB.prepare('SELECT id, event_id FROM acts WHERE id=?').bind(id).first();
+  if (!row) return null;
+  const eventId = kind === 'event' ? id : row.event_id;
+  const table = kind === 'event' ? 'events' : 'acts';
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE ${table} SET status='withdrawn', status_note=?, status_by=?, status_at=datetime('now') WHERE id=?`).bind(note || null, who, id),
+    env.DB.prepare('UPDATE narratives SET stale=1 WHERE event_id=?').bind(eventId),
+    env.DB.prepare('UPDATE legal_analyses SET stale=1 WHERE event_id=?').bind(eventId),
+    env.DB.prepare('UPDATE case_reviews SET stale=1 WHERE event_id=?').bind(eventId),
+    env.DB.prepare('UPDATE case_narratives SET stale=1 WHERE case_id IN (SELECT case_id FROM case_events WHERE event_id=?)').bind(eventId),
+    env.DB.prepare('UPDATE case_legal_analyses SET stale=1 WHERE case_id IN (SELECT case_id FROM case_events WHERE event_id=?)').bind(eventId),
+    env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind(who, 'web', 'withdraw', kind, id, note || null),
+  ]);
+  return { event_id: eventId };
+}
+
+export async function withdrawnActs(env: Env, eventId: string) {
+  return (await env.DB.prepare(`SELECT a.id, a.act_type, v.label AS act_label, a.date_text, a.status, a.status_note, a.status_by, a.status_at,
+      (SELECT s.title FROM batches b JOIN sources s ON s.id=b.source_id WHERE b.id=a.batch_id) AS source_title
+    FROM acts a LEFT JOIN vocab v ON v.kind='act_type' AND v.code=a.act_type WHERE a.event_id=? AND a.status IN ('dropped','withdrawn') ORDER BY a.status_at`).bind(eventId).all()).results as any[];
+}
+
+// Read a source again with a reviewer's note: any draft from it is set aside, and a new draft is coded.
+export async function prepareRecode(env: Env, sourceId: string, note: string, who: string) {
+  await env.DB.batch([
+    ...['events', 'acts', 'actors', 'places', 'decisions'].map(t => env.DB.prepare(`UPDATE ${t} SET status='rejected' WHERE batch_id IN (SELECT id FROM batches WHERE source_id=? AND status='draft')`).bind(sourceId)),
+    env.DB.prepare(`UPDATE batches SET status='rejected', reviewed_by=?, reviewed_at=datetime('now') WHERE source_id=? AND status='draft'`).bind(who, sourceId),
+    env.DB.prepare(`UPDATE sources SET recode_note=?, queue_status='waiting' WHERE id=?`).bind(note, sourceId),
+    env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind(who, 'web', 'recode', 'source', sourceId, note),
+  ]);
 }

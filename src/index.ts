@@ -8,7 +8,7 @@ import { currentUser, type User } from './auth';
 import { adminPage, adminPost, loadExamples, wipePage } from './admin';
 import { page, h, badge, actLabel, who, quote, checksList, networkSvg, autoNarrative, savedNarrative, faviconSvg, legalSection, findingsTable, chips } from './ui';
 
-const VERSION = '0.7.1';
+const VERSION = '0.8.0';
 
 // Security headers on every response
 function secure(res: Response, isPublicAsset = false) {
@@ -93,7 +93,26 @@ export default {
         return casesList(env, org);
       }
       let m;
-      if ((m = p.match(/^\/events\/([\w]+)$/))) return casePage(env, m[1], org, url.searchParams.get('msg'));
+      if ((m = p.match(/^\/events\/([\w]+)$/))) return casePage(env, m[1], org, url.searchParams.get('msg'), u.admin);
+      if ((m = p.match(/^\/(events|acts)\/([\w]+)\/withdraw$/)) && req.method === 'POST') {
+        if (!u.admin) return refuse('Reviewers only', 'Only an administrator can withdraw a record.', 403);
+        const f = await req.formData(); const r = await D.withdraw(env, m[1] === 'events' ? 'event' : 'act', m[2], String(f.get('note') || '').slice(0, 1000), user);
+        return Response.redirect(new URL(r ? `/events/${r.event_id}?msg=withdrawn${m[1] === 'acts' ? '#history' : ''}` : '/events', req.url).toString(), 303);
+      }
+      if ((m = p.match(/^\/batches\/([\w]+)\/items$/)) && req.method === 'POST') {
+        if (!u.admin) return refuse('Reviewers only', 'Only an administrator can approve a batch.', 403);
+        const f = await req.formData();
+        await D.decideBatchItems(env, m[1], f.getAll('keep_event').map(String), f.getAll('keep_act').map(String), String(f.get('note') || '').slice(0, 1000), user);
+        return Response.redirect(new URL(`/batches/${m[1]}?msg=approved`, req.url).toString(), 303);
+      }
+      if ((m = p.match(/^\/sources\/([\w]+)\/recode$/)) && req.method === 'POST') {
+        if (!u.admin) return refuse('Reviewers only', 'Only an administrator can send a source back to the AI.', 403);
+        const f = await req.formData(); const note = String(f.get('note') || '').trim().slice(0, 2000);
+        if (!note) return Response.redirect(new URL('/', req.url).toString(), 303);
+        await D.prepareRecode(env, m[1], note, user);
+        return enqueue(req, env, { job: 'code', id: m[1] }, '/?msg=recode');
+      }
+      if ((m = p.match(/^\/cases\/([\w]+)\/checklist$/))) return checklistPage(env, m[1], org);
       if ((m = p.match(/^\/events\/([\w]+)\/cases$/)) && req.method === 'POST') {
         const f = await req.formData(); let cid = String(f.get('case_id') || '');
         if (cid === '__new') cid = await D.createCase(env, String(f.get('new_case') || 'Untitled case').slice(0, 200), '', user);
@@ -134,6 +153,7 @@ export default {
         if (cid && b) { for (const cf of b.events) await D.setCaseEvent(env, cid, cf.event.id, true, user); await env.DB.prepare('UPDATE sources SET case_id=coalesce(case_id, ?) WHERE id=?').bind(cid, b.batch.source_id).run(); }
         return Response.redirect(new URL(cid ? `/cases/${cid}` : `/batches/${m[1]}`, req.url).toString(), 303);
       }
+      if ((m = p.match(/^\/batches\/([\w]+)$/)) && req.method === 'GET') return batchPage(env, m[1], org, u.admin, url.searchParams.get('msg'));
       if ((m = p.match(/^\/batches\/([\w]+)$/))) {
         if (req.method === 'POST' && !u.admin) return refuse('Reviewers only', 'Only an administrator can approve or reject a batch.', 403);
         return req.method === 'POST' ? batchDecide(req, env, m[1], user) : batchPage(env, m[1], org, u.admin);
@@ -157,6 +177,9 @@ const MSG: Record<string, string> = {
   stopped: 'Stopped. Nothing from this job will be saved. If the AI was already answering, that answer still counts toward your API bill.',
   deleted: 'Deleted, with its file and everything coded from it.',
   wiped: 'Everything has been deleted. The workspace is empty.',
+  approved: 'Approved. Anything you unticked was dropped and is kept in the history with your reason.',
+  withdrawn: 'Withdrawn. It is out of the record and kept in the history, and write-ups based on it are marked out of date.',
+  recode: 'The AI is reading the source again with your note. The new draft appears under “Waiting for review”.',
   suggest: 'The AI is reading your events and working out how they group. Reload in a minute or two.',
   review: 'The AI is checking this case. Refresh in a minute to see the legal review.',
   narrative: 'The AI is writing the narrative. Refresh in a minute or two.',
@@ -201,6 +224,30 @@ function eventsTable(events: any[], opts: { removeFrom?: string } = {}) {
 }
 
 const caseSelect = (cases: any[], selected?: string | null, none = 'No case') => `<select name="case_id" id="case_id" onchange="var n=document.getElementById('newcase');if(n)n.hidden=this.value!=='__new'"><option value="">${none}</option>${cases.map(c => `<option value="${c.id}"${c.id === selected ? ' selected' : ''}>${h(c.title)}</option>`).join('')}<option value="__new">New case…</option></select><div id="newcase" hidden><label for="new_case">Name of the new case</label><input id="new_case" name="new_case" placeholder="e.g. Goma, February 2025"></div>`;
+
+async function checklistPage(env: Env, id: string, org: string) {
+  const g: any = await D.getCase(env, id);
+  if (!g) return page('Not found', '<h1>Case not found</h1>', '/cases', org);
+  const files = await D.caseFiles(env, id, 200);
+  const blocks = files.map((f: any) => {
+    const gaps = f.checks.filter((k: any) => k.level !== 'low');
+    const qs = (f.latest_review?.follow_up || []) as any[];
+    const tips = (f.latest_review?.guidance || []) as any[];
+    if (!gaps.length && !qs.length) return '';
+    return `<section class="cl"><h2>${h(f.event.title)}</h2><p class="hint">${h([f.event.date_text, f.event.place_name].filter(Boolean).join(' · '))}</p>
+${qs.length ? `<h3>Questions to ask</h3><ol>${qs.map((q: any) => `<li><span class="box" aria-hidden="true"></span>${q.to ? `<strong>${h(q.to)}:</strong> ` : ''}${h(q.question)}</li>`).join('')}</ol>` : ''}
+${gaps.length ? `<h3>What's still missing</h3><ul>${gaps.map((k: any) => `<li><span class="box" aria-hidden="true"></span>${h(k.check)}${k.act ? ` <span class="hint" style="display:inline">(${h(k.act)})</span>` : ''}</li>`).join('')}</ul>` : ''}
+${tips.length ? `<h3>Tips for the interviews</h3><ul>${tips.map((t: any) => `<li>${h(typeof t === 'string' ? t : t.tip || JSON.stringify(t))}</li>`).join('')}</ul>` : ''}</section>`;
+  }).filter(Boolean);
+  const noReview = files.filter((f: any) => !f.latest_review).length;
+  return page(`Go back and ask: ${g.case.title}`, `<p class="hint noprint"><a href="/cases">Cases</a> / <a href="/cases/${id}">${h(g.case.title)}</a> / Checklist</p>
+<h1>Go back and ask</h1>
+<p class="sub">${h(g.case.title)}: what to collect on the next visit. When you have it, hand it in to this case and the AI adds it to the events and says which gaps it closes.</p>
+<p class="row noprint"><a class="btn" href="javascript:print()">Print the checklist</a><a class="btn ghost" href="/upload?case=${id}">Hand in new evidence</a></p>
+${noReview ? `<p class="hint noprint">${noReview} event${noReview > 1 ? 's have' : ' has'} no AI check yet, so ${noReview > 1 ? 'they show' : 'it shows'} only the automatic gaps. Open an event and use "Check this case" for witness questions.</p>` : ''}
+${blocks.length ? blocks.join('') : '<p>No open gaps found.</p>'}
+<p class="hint" style="margin-top:30px">Printed ${new Date().toISOString().slice(0, 10)}. Keep it safe: it names people and places.</p>`, '/cases', org);
+}
 
 async function suggestPage(env: Env, org: string, msg?: string | null) {
   const sug = await D.pendingCaseSuggestion(env);
@@ -308,6 +355,7 @@ ${events.length ? `<form method="post" action="/cases/${c.id}/narrative" class="
 
 <h2 id="gaps">What's missing</h2>
 <p class="hint">Automatic checks across every event in the case. For witness questions and court readiness, open an event and use "Check this case".</p>
+<p class="row noprint"><a class="btn ghost" href="/cases/${c.id}/checklist">Go back and ask: the checklist for the next interviews</a></p>
 ${checksList(checks)}
 
 <h2 id="legal">Legal analysis of the whole case</h2>
@@ -364,18 +412,21 @@ ${cases.length ? `<form method="get" class="row noprint" style="margin:0 0 14px"
 ${eventsTable(await D.listEvents(env, caseId) as any[])}`, '/events', org);
 }
 
-function actBlock(a: any) {
-  return `<div class="card"><div class="row"><strong>${h(actLabel(a))}</strong>${badge(a.confidence)}${a.status === 'draft' ? badge('draft') : ''}</div>
+function actBlock(a: any, opts: { keep?: boolean; withdraw?: boolean } = {}) {
+  const out = ['dropped', 'withdrawn', 'rejected'].includes(a.status);
+  return `<div class="card${out ? ' outrec' : ''}"><div class="row">${opts.keep ? `<label class="keep"><input type="checkbox" name="keep_act" value="${h(a.id)}"${out ? '' : ' checked'}> Keep</label>` : ''}<strong>${h(actLabel(a))}</strong>${badge(a.confidence)}${a.status === 'draft' || out ? badge(a.status) : ''}</div>
 <p class="hint" style="margin:2px 0 8px">${h([a.date_text, a.place_name].filter(Boolean).join(' · ') || 'Date and place unknown')}${a.victim_count_min ? ` · at least ${a.victim_count_min} victims` : ''}</p>
 ${a.description ? `<p style="margin:0 0 8px">${h(a.description)}</p>` : ''}
-<div>${a.participants.map(who).join('')}</div>${a.evidence.map(quote).join('')}</div>`;
+<div>${a.participants.map(who).join('')}</div>${a.evidence.map(quote).join('')}
+${opts.withdraw ? `<details class="noprint" style="margin-top:10px"><summary class="hint">Withdraw this act</summary><form method="post" action="/acts/${h(a.id)}/withdraw" style="margin-top:8px"><label for="wn_${h(a.id)}">Why? (kept in the history)</label><input id="wn_${h(a.id)}" name="note" required placeholder="e.g. single unverified account; the witness later retracted"><p style="margin:8px 0 0"><button class="btn bad">Withdraw</button></p></form></details>` : ''}</div>`;
 }
 
-async function casePage(env: Env, id: string, org: string, msg?: string | null) {
+async function casePage(env: Env, id: string, org: string, msg?: string | null, admin = false) {
   const cf = await D.getCaseFile(env, id);
   if (!cf) return page('Not found', '<h1>Case not found</h1>', '/events', org);
   const { event: e, acts, checks, latest_review: r, responses } = cf as any;
   const narrative = await D.latestNarrative(env, id);
+  const history = await D.withdrawnActs(env, id);
   const srcs = await D.eventSources(env, id);
   const allCases = await D.listCases(env);
   const inCases = (await env.DB.prepare('SELECT c.id, c.title FROM case_events ce JOIN cases c ON c.id=ce.case_id WHERE ce.event_id=?').bind(id).all()).results as any[];
@@ -383,6 +434,7 @@ async function casePage(env: Env, id: string, org: string, msg?: string | null) 
   const high = checks.filter((c: any) => c.level === 'high').length, med = checks.filter((c: any) => c.level === 'medium').length;
   return page(e.title, `
 ${notice(msg)}<p class="hint noprint"><a href="/events">Events</a> / ${h(e.title)}</p>
+${['withdrawn', 'dropped', 'rejected'].includes(e.status) ? `<div class="warnbox"><strong>This event is out of the record (${h(e.status)}).</strong> ${h(e.status_note || '')} ${e.status_by ? `· ${h(e.status_by)}, ${h(e.status_at || '')}` : ''}</div>` : ''}
 <h1>${h(e.title)}</h1>
 <div class="row">${e.date_text ? `<span>${h(e.date_text)}</span>` : ''}${e.place_name ? `<span class="hint">${h(e.place_name)}</span>` : ''}${badge(e.status)}${r ? badge(r.readiness) : ''}</div>
 ${e.summary ? `<p>${h(e.summary)}</p>` : ''}
@@ -414,18 +466,22 @@ ${r.guidance.length ? `<h3>Guidance for the next testimonies</h3><ul>${r.guidanc
 <p class="hint">Reviewed by ${h(r.created_by)} via ${h(r.via)} · ${h(r.created_at)}</p></div>` : `<p class="hint">No legal review yet.</p>`}
 <div class="card"><div class="row"><strong>Automatic checks</strong><span class="hint">${high} serious · ${med} to strengthen</span></div>${checksList(checks)}</div>
 
-<h2 id="acts">Acts and evidence</h2>${acts.map(actBlock).join('')}
+<h2 id="acts">Acts and evidence</h2>${acts.map((a: any) => actBlock(a, { withdraw: admin && a.status === 'approved' })).join('')}
+<h2 id="history">History</h2>
+${history.length ? `<p class="hint">Items dropped at review or withdrawn later. They're out of the record, and kept here so anyone can see what was taken out, by whom and why.</p><table><thead><tr><th>Act</th><th>Status</th><th>Why</th><th>Who and when</th></tr></thead><tbody>${history.map((x: any) => `<tr><td>${h(actLabel(x))}${x.date_text ? `<br><span class="hint">${h(x.date_text)}</span>` : ''}${x.source_title ? `<br><span class="hint">from ${h(x.source_title)}</span>` : ''}</td><td>${badge(x.status)}</td><td>${h(x.status_note || '')}</td><td><span class="hint">${h(x.status_by || '')}<br>${h(x.status_at || '')}</span></td></tr>`).join('')}</tbody></table>` : '<p class="hint">Nothing dropped or withdrawn.</p>'}
+${admin && e.status === 'approved' ? `<details class="noprint" style="margin-top:18px"><summary class="hint">Withdraw this whole event</summary><form method="post" action="/events/${e.id}/withdraw" style="margin-top:8px"><label for="ewn">Why? (kept in the history)</label><input id="ewn" name="note" required><p style="margin:8px 0 0"><button class="btn bad">Withdraw the event</button></p></form></details>` : ''}
 ${responses.length ? `<h2>Responses</h2><ul>${responses.map((x: any) => `<li>${h(x.date_text || '')} ${h(x.actor_name || '')}: ${h(x.action)}${x.result ? ` (${h(x.result)})` : ''}</li>`).join('')}</ul>` : ''}`, '/events', org);
 }
 
-async function batchPage(env: Env, id: string, org: string, admin = false) {
+async function batchPage(env: Env, id: string, org: string, admin = false, msg?: string | null) {
   const b = await D.getBatch(env, id);
   if (!b) return page('Not found', '<h1>Batch not found</h1>', '/', org);
   const { batch, events, actors } = b as any;
   const cases = await D.listCases(env);
-  const nActs = events.reduce((s: number, e: any) => s + e.acts.length, 0);
+  const nActs = events.reduce((s: number, e: any) => s + e.acts.filter((a: any) => a.batch_id === batch.id).length, 0);
+  const draft = batch.status === 'draft';
   return page(`Review: ${batch.source_title}`, `
-<p class="hint"><a href="/">Home</a> / Review</p>
+${notice(msg)}<p class="hint"><a href="/">Home</a> / Review</p>
 <h1>Review: ${h(batch.source_title)}</h1>
 <div class="row">${badge(batch.status)}<span class="hint">${events.length} events · ${nActs} acts · ${actors.length} people and groups · coded by ${h(batch.created_by)} via ${h(batch.via)}</span></div>
 ${batch.source_url ? `<p><a href="${h(batch.source_url)}" rel="noopener">Open the original source</a></p>` : ''}
@@ -433,8 +489,12 @@ ${batch.summary ? `<p>${h(batch.summary)}</p>` : ''}
 <form method="post" action="/batches/${batch.id}/case" class="row noprint card" style="margin:12px 0"><label for="case_id" style="margin:0">Put all ${events.length} events in a case</label>${caseSelect(cases)}<button class="btn ghost">Add them</button></form>
 ${admin && batch.source_id ? `<p class="noprint">${delForm(batch.source_id)}</p>` : ''}
 ${batch.flags.length ? `<div class="card flags"><strong>Check these before approving</strong><ul>${batch.flags.map((f: string) => `<li>${h(f)}</li>`).join('')}</ul></div>` : ''}
-${batch.status === 'draft' ? `<form method="post" class="row noprint" style="margin:14px 0"><button class="btn" name="decision" value="approve">Approve all</button><button class="btn bad" name="decision" value="reject">Reject</button><span class="hint">Approving makes the records part of the database. You can still edit later.</span></form>` : ''}
-${events.map((cf: any) => `<h2><a href="/events/${cf.event.id}">${h(cf.event.title)}</a></h2><p class="hint">${h([cf.event.date_text, cf.event.place_name].filter(Boolean).join(' · '))}</p>${cf.event.summary ? `<p>${h(cf.event.summary)}</p>` : ''}${cf.acts.map(actBlock).join('')}`).join('')}
+${draft ? `<div class="card noprint" style="margin:14px 0"><strong>How to review</strong><p class="hint" style="margin:4px 0 0">Read each item next to the source. Untick anything the source doesn't really support, or that you want to keep out for now, then approve the rest. Dropped items aren't deleted: they stay in the history with your reason. You can't edit a fact here: if something is misread, use “Read this source again with a note” below; if it's missing, hand in more evidence.</p></div>
+<form method="post" action="/batches/${batch.id}/items" id="itemsform">` : ''}
+${events.map((cf: any) => { const own = cf.event.batch_id === batch.id; return `<h2>${draft && own ? `<label class="keep big"><input type="checkbox" name="keep_event" value="${h(cf.event.id)}" checked> Keep</label> ` : ''}<a href="/events/${cf.event.id}">${h(cf.event.title)}</a>${own ? '' : ' <span class="badge">existing event</span>'}</h2><p class="hint">${h([cf.event.date_text, cf.event.place_name].filter(Boolean).join(' · '))}${draft && own ? ' · unticking the event drops all its acts' : ''}</p>${cf.event.summary ? `<p>${h(cf.event.summary)}</p>` : ''}${cf.acts.filter((a: any) => a.batch_id === batch.id || !draft).map((a: any) => actBlock(a, { keep: draft && a.batch_id === batch.id })).join('')}${draft ? cf.acts.filter((a: any) => a.batch_id !== batch.id && a.evidence.some((q: any) => q.source_id === batch.source_id)).map((a: any) => `<div class="card"><span class="badge">existing act</span> <strong>${h(actLabel(a))}</strong> <span class="hint">this source adds people or quotes to it</span></div>`).join('') : ''}`; }).join('')}
+${draft ? `<div class="card noprint sticky-approve"><label for="dnote">Why are you dropping the unticked items? (optional, kept in the history)</label><input id="dnote" name="note" placeholder="e.g. second-hand account only; date contradicts other sources"><p class="row" style="margin:10px 0 0"><button class="btn">Approve what's ticked</button></p></div></form>
+<form method="post" class="noprint" style="margin:10px 0"><button class="btn bad" name="decision" value="reject">Reject everything from this source</button></form>` : ''}
+${admin && batch.source_id ? `<details class="noprint card" style="margin:18px 0"><summary><strong>Read this source again with a note</strong></summary><p class="hint">For coding mistakes only, when the source is right but the AI misread it. Write what it got wrong; it reads the same source again and you review a fresh draft. It can only use what the source says.</p><form method="post" action="/sources/${h(batch.source_id)}/recode"><label for="rnote">Your note to the AI</label><textarea id="rnote" name="note" required placeholder="e.g. The 15-year-old boy is one of the 11 bodies, not a separate victim."></textarea><p><button class="btn ghost">Read it again</button></p></form>${draft ? '<p class="hint">This draft will be set aside.</p>' : ''}</details>` : ''}
 <h2>People and groups in this batch</h2>
 <table><thead><tr><th>Name</th><th>Type</th><th>Description</th></tr></thead><tbody>${actors.map((a: any) => `<tr><td><a href="/actors/${a.id}">${h(a.name)}</a></td><td>${h(a.kind)}${a.count_min ? `<br><span class="hint">at least ${a.count_min}${a.identified_count ? `, ${a.identified_count} identified` : ''}</span>` : ''}</td><td>${h(a.description || '')}</td></tr>`).join('')}</tbody></table>`, '/', org);
 }
