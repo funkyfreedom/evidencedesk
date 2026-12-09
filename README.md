@@ -38,4 +38,4 @@ Free and open source under the [MIT licence](LICENSE).
 
 ## Status
 
-Early version (0.2). The coding, legal analysis and narratives are drafts for a person to check, and the legal analysis is never legal advice.
+Concept stage (version 0.7). The coding, legal analysis and narratives are drafts for a person to check, and the legal analysis is never legal advice.
