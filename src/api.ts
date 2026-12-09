@@ -4,13 +4,14 @@ import type { Env } from './db';
 // REST API for other software. Same functions and rules as the MCP.
 // Scopes: submit = hand in sources only; read = read records; write = ingest and review.
 const sha = async (s: string) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))].map(b => b.toString(16).padStart(2, '0')).join('');
-const RANK: Record<string, number> = { submit: 1, read: 2, write: 3 };
 
 export async function handleApi(req: Request, env: Env, path: string): Promise<Response> {
   const token = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
   const key = token ? await env.DB.prepare('SELECT label, scope FROM api_keys WHERE key_hash=? AND revoked=0').bind(await sha(token)).first<any>() : null;
   if (!key) return Response.json({ error: 'Missing or invalid API key' }, { status: 401 });
-  const need = (scope: string) => { if ((RANK[key.scope] ?? 0) < RANK[scope] && !(scope === 'read' && key.scope === 'write')) throw Object.assign(new Error(`This key has scope "${key.scope}"`), { status: 403 }); };
+  // submit keys only hand in; read keys only read; write keys do everything
+  const ALLOW: Record<string, string[]> = { submit: ['submit'], read: ['read'], write: ['submit', 'read', 'write'] };
+  const need = (scope: string) => { if (!(ALLOW[key.scope] || []).includes(scope)) throw Object.assign(new Error(`This key has scope "${key.scope}"`), { status: 403 }); };
   const who = `api:${key.label}`;
   const m = req.method;
   let x: RegExpMatchArray | null;
@@ -21,7 +22,8 @@ export async function handleApi(req: Request, env: Env, path: string): Promise<R
         const f = await req.formData(); const file = f.get('file');
         return Response.json(await D.queueSource(env, { title: String(f.get('title') || 'Untitled'), url: String(f.get('url') || ''), text: String(f.get('text') || ''), kind: String(f.get('kind') || 'report'), author_org: String(f.get('author_org') || ''), file: file && typeof file !== 'string' ? file : undefined }, who), { status: 201 });
       }
-      return Response.json(await D.queueSource(env, await req.json(), who), { status: 201 });
+      const j: any = await req.json();
+      return Response.json(await D.queueSource(env, { title: String(j.title || ''), url: j.url ? String(j.url) : '', text: j.text ? String(j.text) : '', kind: j.kind ? String(j.kind) : 'report', author_org: j.author_org ? String(j.author_org) : '', case_id: typeof j.case_id === 'string' ? j.case_id : null, consent: j.consent ? String(j.consent) : '', provenance: j.provenance ? String(j.provenance) : '' }, who), { status: 201 });
     }
     if (path === '/api/v1/batches' && m === 'POST') { need('write'); return Response.json(await D.ingestBatch(env, await req.json(), who, 'api'), { status: 201 }); }
     if (path === '/api/v1/batches' && m === 'GET') { need('read'); return Response.json(await D.listBatches(env, new URL(req.url).searchParams.get('status') || undefined)); }

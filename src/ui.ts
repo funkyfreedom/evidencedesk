@@ -62,6 +62,7 @@ h2[id]{scroll-margin-top:120px}
 .toc{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 0}.toc a{font-size:14px}
 footer.site{max-width:1100px;margin:auto;padding:24px 16px 120px;color:var(--muted);font-size:14px;border-top:1px solid var(--line)}
 nav.bottom{display:none}
+.vq.ok{color:var(--accent)}.vq.bad{color:var(--bad);font-weight:700}
 .keep{display:inline-flex;align-items:center;gap:6px;font-size:14px;font-weight:600;color:var(--accent);background:#e8f3ef;border-radius:999px;padding:3px 10px;margin:0 6px 0 0;cursor:pointer}.keep input{width:auto;margin:0}.keep.big{font-size:15px;vertical-align:middle}
 .outrec{opacity:.6}.outrec strong{text-decoration:line-through}
 .sticky-approve{position:sticky;bottom:12px;z-index:3;box-shadow:0 8px 24px rgba(0,0,0,.12)}
@@ -115,7 +116,10 @@ export function page(title: string, body: string, path = '/', org = 'Evidence De
 export const badge = (v: string, prefix = 'b-') => v ? `<span class="badge ${prefix}${h(v)}">${h(v)}</span>` : '';
 export const actLabel = (a: any) => a.act_label || String(a.act_type || '').replace(/_/g, ' ');
 export const who = (p: any) => `<a class="chip ${h(p.role)}" href="/actors/${h(p.actor_id)}">${h(p.name)}<span class="hint" style="display:inline"> · ${h(p.role_detail || p.role)}</span></a>`;
-export const quote = (e: any) => `<blockquote class="quote">“${h(e.quote)}”<small>${h(e.source_title || '')}${e.locator ? ' · ' + h(e.locator) : ''}${e.evidence_kind ? ' · ' + h(e.evidence_kind) : ''}</small></blockquote>`;
+const vq = (e: any) => e.verified === 1 ? ' · <span class="vq ok">matches the source word for word</span>' : e.verified === 0 ? ' · <span class="vq bad">not found word for word in the source: check it</span>' : ' · <span class="vq">not checked automatically</span>';
+export const quote = (e: any) => `<blockquote class="quote">“${h(e.quote)}”<small>${h(e.source_title || '')}${e.locator ? ' · ' + h(e.locator) : ''}${e.evidence_kind ? ' · ' + h(e.evidence_kind) : ''}${vq(e)}</small></blockquote>`;
+// Only web links are ever rendered as links
+export const safeUrl = (u: any) => /^https?:\/\//i.test(String(u || '').trim()) ? String(u).trim() : '';
 
 export function checksList(checks: any[]) {
   if (!checks.length) return '<p>No gaps found by the automatic checks.</p>';
@@ -220,7 +224,7 @@ ${a.responsibility?.length ? `<h3>Responsibility</h3><table><thead><tr><th>Who</
 ${arr(a.forums).map((f: any) => `<div class="card"><div class="row"><strong>${h(f.forum)}</strong>${tag(f.verdict, 'v-')}</div>${f.jurisdiction ? `<p style="margin:6px 0">${h(f.jurisdiction)}</p>` : ''}
 ${f.admissibility?.length ? `<ul class="elements">${arr(f.admissibility).map((t: any) => `<li>${tag(t.status, 's-')}<span><strong>${h(t.test)}</strong>${t.note ? `<br><span class="hint">${h(t.note)}</span>` : ''}</span></li>`).join('')}</ul>` : ''}
 ${f.next_step ? `<p style="margin:8px 0 0"><strong>Next step:</strong> ${h(f.next_step)}</p>` : ''}</div>`).join('')}
-${a.precedents?.length ? `<h3>Precedents in the database</h3>${arr(a.precedents).map((p: any) => `<div class="card"><strong>${p.decision_id ? `<a href="/decisions/${h(p.decision_id)}">${h(p.title)}</a>` : h(p.title)}</strong><p style="margin:6px 0 0">${h(p.relevance)}</p>${p.distinguish ? `<p class="hint" style="margin:4px 0 0">How this case differs: ${h(p.distinguish)}</p>` : ''}</div>`).join('')}` : ''}
+${a.removed_precedents ? `<p class="hint">${h(a.removed_precedents)} cited decision${a.removed_precedents > 1 ? 's were' : ' was'} removed because ${a.removed_precedents > 1 ? 'they are' : 'it is'} not in your database.</p>` : ''}${a.precedents?.length ? `<h3>Precedents in the database</h3>${arr(a.precedents).map((p: any) => `<div class="card"><strong>${p.decision_id ? `<a href="/decisions/${h(p.decision_id)}">${h(p.title)}</a>` : h(p.title)}</strong><p style="margin:6px 0 0">${h(p.relevance)}</p>${p.distinguish ? `<p class="hint" style="margin:4px 0 0">How this case differs: ${h(p.distinguish)}</p>` : ''}</div>`).join('')}` : ''}
 ${a.gaps?.length ? `<h3>To strengthen the legal case</h3><ol>${arr(a.gaps).map((g: string) => `<li>${h(g)}</li>`).join('')}</ol>` : ''}`;
 }
 

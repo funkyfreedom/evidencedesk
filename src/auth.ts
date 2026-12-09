@@ -34,6 +34,7 @@ async function verifyAccessJwt(token: string, env: AuthEnv): Promise<string | nu
   const [h, p, s] = token.split('.');
   if (!h || !p || !s) return null;
   const header = JSON.parse(new TextDecoder().decode(b64url(h)));
+  if (header.alg !== 'RS256') return null;
   const payload = JSON.parse(new TextDecoder().decode(b64url(p)));
   const key = (await keys(env.ACCESS_TEAM_DOMAIN!))[header.kid];
   if (!key) return null;
@@ -42,7 +43,8 @@ async function verifyAccessJwt(token: string, env: AuthEnv): Promise<string | nu
   const aud = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
   if (!aud.includes(env.ACCESS_AUD)) return null;
   if (payload.iss !== env.ACCESS_TEAM_DOMAIN!.replace(/\/$/, '')) return null;
-  if (payload.exp * 1000 < Date.now()) return null;
+  if (!payload.exp || payload.exp * 1000 < Date.now()) return null;
+  if (payload.nbf && payload.nbf * 1000 > Date.now() + 60000) return null;
   return payload.email || null;
 }
 
@@ -52,7 +54,8 @@ const isAdmin = (email: string, env: AuthEnv) =>
 // Returns the signed-in user, or null when the request must be refused.
 export async function currentUser(req: Request, env: AuthEnv): Promise<User | null> {
   if (env.DEMO_MODE === 'true') return { email: 'demo visitor', admin: false, demo: true };
-  if (env.DEV_MODE === 'true') return { email: env.DEV_USER || 'developer', admin: true };
+  // Development mode skips sign-in, so it only ever works on the developer's own machine.
+  if (env.DEV_MODE === 'true' && /^(localhost|127\.0\.0\.1|\[::1\])$/.test(new URL(req.url).hostname)) return { email: env.DEV_USER || 'developer', admin: true };
   if (!env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD) return null; // not configured: refuse everything
   const token = req.headers.get('cf-access-jwt-assertion') || (req.headers.get('cookie') || '').match(/CF_Authorization=([^;]+)/)?.[1];
   if (!token) return null;

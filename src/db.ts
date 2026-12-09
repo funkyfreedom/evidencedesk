@@ -29,7 +29,10 @@ export async function search(env: Env, q: string, limit = 30) {
   if (!terms) return [];
   const { results } = await env.DB.prepare(
     `SELECT entity, id, title, snippet(search_index, 3, '<mark>', '</mark>', '…', 16) AS snip
-     FROM search_index WHERE search_index MATCH ? ORDER BY rank LIMIT ?`
+     FROM search_index WHERE search_index MATCH ?
+       AND ((entity='event' AND id IN (SELECT id FROM events WHERE status='approved')) OR (entity='actor' AND id IN (SELECT id FROM actors WHERE status='approved'))
+         OR (entity='act' AND id IN (SELECT id FROM acts WHERE status='approved')) OR (entity='decision' AND id IN (SELECT id FROM decisions WHERE status='approved')) OR entity NOT IN ('event','actor','act','decision'))
+       ORDER BY rank LIMIT ?`
   ).bind(terms, limit).all();
   return results;
 }
@@ -96,9 +99,12 @@ export async function ingestBatch(env: Env, input: IngestInput, who: string, via
   }
 
   const normText = norm(sourceText);
-  const checkQuote = (q: string, where: string) => {
-    if (!sourceText) return;
-    if (!normText.includes(norm(q))) warnings.push(`Quote not found verbatim in the source (${where}): "${q.slice(0, 80)}…"`);
+  let unchecked = 0;
+  const checkQuote = (q: string, where: string): number | null => {
+    if (!sourceText) { unchecked++; return null; }
+    if (normText.includes(norm(q || ''))) return 1;
+    warnings.push(`Quote not found word for word in the source (${where}): "${String(q).slice(0, 80)}…"`);
+    return 0;
   };
 
   const all = [...(input.flags || [])];
@@ -143,9 +149,9 @@ export async function ingestBatch(env: Env, input: IngestInput, who: string, via
 
   const addEvidence = (evs: Ev[] | undefined, type: string, target: string, where: string) => {
     for (const e of evs || []) {
-      checkQuote(e.quote, where);
-      stmts.push(db.prepare('INSERT INTO evidence (id,source_id,target_type,target_id,quote,locator,evidence_kind,batch_id) VALUES (?,?,?,?,?,?,?,?)')
-        .bind(newId('evd'), sourceId, type, target, e.quote, e.locator ?? null, e.evidence_kind ?? null, batchId));
+      const v = checkQuote(e.quote, where);
+      stmts.push(db.prepare('INSERT INTO evidence (id,source_id,target_type,target_id,quote,locator,evidence_kind,batch_id,verified) VALUES (?,?,?,?,?,?,?,?,?)')
+        .bind(newId('evd'), sourceId, type, target, e.quote, e.locator ?? null, e.evidence_kind ?? null, batchId, v));
     }
   };
 
@@ -205,6 +211,7 @@ export async function ingestBatch(env: Env, input: IngestInput, who: string, via
     decisionId = d.id; stmts.push(...d.st);
     for (const f of input.decision.findings || []) if (f.reasoning_quote) checkQuote(f.reasoning_quote, `finding ${f.provision}`);
   }
+  if (unchecked) warnings.push(`${unchecked} quote${unchecked > 1 ? 's' : ''} could not be checked automatically, because the text of this source is not stored (a PDF or image read directly by the AI). Check them against the original.`);
   all.push(...warnings);
   stmts.push(db.prepare('UPDATE batches SET flags = ? WHERE id = ?').bind(JSON.stringify(all), batchId));
   stmts.push(db.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)')
@@ -231,7 +238,7 @@ export async function listBatches(env: Env, status?: string) {
 }
 
 export async function getBatch(env: Env, id: string) {
-  const batch = await env.DB.prepare('SELECT b.*, s.title AS source_title, s.url AS source_url, s.author_org FROM batches b LEFT JOIN sources s ON s.id=b.source_id WHERE b.id=?').bind(id).first<any>();
+  const batch = await env.DB.prepare('SELECT b.*, s.title AS source_title, s.url AS source_url, s.author_org, s.sha256 AS source_sha, s.created_by AS source_by, s.created_at AS source_at, s.consent AS source_consent, s.provenance AS source_provenance FROM batches b LEFT JOIN sources s ON s.id=b.source_id WHERE b.id=?').bind(id).first<any>();
   if (!batch) return null;
   const { results: events } = await env.DB.prepare(`SELECT id FROM events WHERE batch_id=?1
     OR id IN (SELECT event_id FROM acts WHERE batch_id=?1)
@@ -259,23 +266,33 @@ export async function decideBatch(env: Env, id: string, decision: 'approve' | 'r
 // Records that are out of the record: rejected with their batch, dropped at review, or withdrawn later.
 // They stay in the database as history, but no map, timeline, check or analysis uses them.
 export const OUT = "('rejected','dropped','withdrawn')";
+// The record: only approved items count, and only what an approved batch contributed to them.
+// Drafts are visible on their review page and nowhere else.
+const LIVE_B = "(SELECT id FROM batches WHERE status='approved')";
+const liveRow = (alias: string) => `(${alias}.batch_id IS NULL OR ${alias}.batch_id IN ${LIVE_B})`;
+// People at risk are shown under their pseudonym everywhere, including in what is sent to the AI.
+export const NAME = (a = 'ac') => `CASE WHEN ${a}.sensitive=1 AND coalesce(${a}.pseudonym,'')<>'' THEN ${a}.pseudonym ELSE ${a}.name END`;
+export const sha256hex = async (data: ArrayBuffer | string) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', typeof data === 'string' ? new TextEncoder().encode(data) : data))].map(b => b.toString(16).padStart(2, '0')).join('');
 
 // ---------- case file + automatic gap checks ----------
 const GRAVE = new Set(['killing', 'summary_execution', 'killing_indiscriminate', 'torture', 'beating', 'sexual_violence', 'rape', 'mass_grave']);
 const DIRECT = new Set(['eyewitness', 'victim', 'video', 'photo', 'medical']);
 
-export async function getCaseFile(env: Env, eventId: string, opts: { all?: boolean } = {}) {
+// mode 'record' (default): approved only. 'preview': everything not taken out, drafts included. all: everything, for the review page.
+export async function getCaseFile(env: Env, eventId: string, opts: { all?: boolean; preview?: boolean } = {}) {
+  const actF = opts.all ? '' : opts.preview ? `AND a.status NOT IN ${OUT} ` : `AND a.status='approved' `;
+  const rowF = (al: string) => opts.all ? '' : opts.preview ? ` AND (${al}.batch_id IS NULL OR ${al}.batch_id NOT IN (SELECT id FROM batches WHERE status='rejected'))` : ` AND ${liveRow(al)}`;
   const db = env.DB;
   const event = await db.prepare('SELECT e.*, p.name AS place_name FROM events e LEFT JOIN places p ON p.id=e.place_id WHERE e.id=?').bind(eventId).first<any>();
   if (!event) return null;
   const { results: acts } = await db.prepare(
-    'SELECT a.*, p.name AS place_name, v.label AS act_label FROM acts a LEFT JOIN places p ON p.id=a.place_id LEFT JOIN vocab v ON v.kind=\'act_type\' AND v.code=a.act_type WHERE a.event_id=? ' + (opts.all ? '' : `AND a.status NOT IN ${OUT} `) + 'ORDER BY a.date_start IS NULL, a.date_precision IN (\'approx\',\'unknown\',\'month\',\'year\'), a.date_start, a.created_at'
+    'SELECT a.*, p.name AS place_name, v.label AS act_label FROM acts a LEFT JOIN places p ON p.id=a.place_id LEFT JOIN vocab v ON v.kind=\'act_type\' AND v.code=a.act_type WHERE a.event_id=? ' + actF + 'ORDER BY a.date_start IS NULL, a.date_precision IN (\'approx\',\'unknown\',\'month\',\'year\'), a.date_start, a.created_at'
   ).bind(eventId).all<any>();
   for (const a of acts) {
-    a.participants = (await db.prepare('SELECT pa.role, pa.role_detail, pa.confidence, ac.id AS actor_id, ac.name, ac.kind, ac.count_min, ac.count_max, ac.identified_count FROM participations pa JOIN actors ac ON ac.id=pa.actor_id WHERE pa.act_id=?').bind(a.id).all()).results;
-    a.evidence = (await db.prepare('SELECT ev.quote, ev.locator, ev.evidence_kind, s.title AS source_title, s.id AS source_id FROM evidence ev JOIN sources s ON s.id=ev.source_id WHERE ev.target_type=\'act\' AND ev.target_id=?').bind(a.id).all()).results;
+    a.participants = (await db.prepare('SELECT pa.role, pa.role_detail, pa.confidence, ac.id AS actor_id, ' + NAME() + ' AS name, ac.kind, ac.count_min, ac.count_max, ac.identified_count FROM participations pa JOIN actors ac ON ac.id=pa.actor_id WHERE pa.act_id=?' + rowF('pa')).bind(a.id).all()).results;
+    a.evidence = (await db.prepare('SELECT ev.quote, ev.locator, ev.evidence_kind, ev.verified, s.title AS source_title, s.id AS source_id FROM evidence ev JOIN sources s ON s.id=ev.source_id WHERE ev.target_type=\'act\' AND ev.target_id=?' + rowF('ev')).bind(a.id).all()).results;
   }
-  const { results: responses } = await db.prepare('SELECT r.*, ac.name AS actor_name FROM responses r LEFT JOIN actors ac ON ac.id=r.actor_id WHERE r.event_id=?').bind(eventId).all();
+  const { results: responses } = await db.prepare('SELECT r.*, ' + NAME() + ' AS actor_name FROM responses r LEFT JOIN actors ac ON ac.id=r.actor_id WHERE r.event_id=?').bind(eventId).all();
   const review = await db.prepare('SELECT * FROM case_reviews WHERE event_id=? ORDER BY created_at DESC LIMIT 1').bind(eventId).first<any>();
   return {
     event, acts, responses,
@@ -329,19 +346,19 @@ export async function saveCaseReview(env: Env, r: any, who: string, via: string)
 // ---------- browse ----------
 // Sources that back an event: quotes on the event itself, on its acts, or on the people in its acts.
 const EVENT_SOURCES = `SELECT DISTINCT s.id, s.title FROM evidence ev JOIN sources s ON s.id=ev.source_id
-  WHERE (ev.target_type='event' AND ev.target_id=e.id)
-     OR (ev.target_type='act' AND ev.target_id IN (SELECT id FROM acts WHERE event_id=e.id))
-     OR (ev.target_type='participation' AND ev.target_id IN (SELECT p.id FROM participations p JOIN acts a ON a.id=p.act_id WHERE a.event_id=e.id))`;
+  WHERE ${liveRow('ev')} AND ((ev.target_type='event' AND ev.target_id=e.id)
+     OR (ev.target_type='act' AND ev.target_id IN (SELECT id FROM acts WHERE event_id=e.id AND status='approved'))
+     OR (ev.target_type='participation' AND ev.target_id IN (SELECT p.id FROM participations p JOIN acts a ON a.id=p.act_id WHERE a.event_id=e.id)))`;
 
 export async function listEvents(env: Env, caseId?: string | null) {
   const rows = (await env.DB.prepare(
     `SELECT e.id, e.title, e.date_text, e.date_start, e.status, p.name AS place_name,
-       (SELECT count(*) FROM acts a WHERE a.event_id=e.id AND a.status NOT IN ${OUT}) AS acts,
+       (SELECT count(*) FROM acts a WHERE a.event_id=e.id AND a.status='approved') AS acts,
        (SELECT readiness FROM case_reviews r WHERE r.event_id=e.id ORDER BY created_at DESC LIMIT 1) AS readiness,
        (SELECT json_group_array(json_object('id', x.id, 'title', x.title)) FROM (${EVENT_SOURCES}) x) AS sources,
        (SELECT json_group_array(json_object('id', c.id, 'title', c.title)) FROM case_events ce JOIN cases c ON c.id=ce.case_id WHERE ce.event_id=e.id) AS cases
      FROM events e LEFT JOIN places p ON p.id=e.place_id
-     WHERE e.status NOT IN ${OUT} AND (?1 IS NULL OR (?1 = 'none' AND e.id NOT IN (SELECT event_id FROM case_events)) OR e.id IN (SELECT event_id FROM case_events WHERE case_id=?1))
+     WHERE e.status='approved' AND (?1 IS NULL OR (?1 = 'none' AND e.id NOT IN (SELECT event_id FROM case_events)) OR e.id IN (SELECT event_id FROM case_events WHERE case_id=?1))
      ORDER BY e.date_start DESC, e.created_at DESC`
   ).bind(caseId || null).all()).results as any[];
   for (const r of rows) { r.sources = JSON.parse(r.sources || '[]'); r.cases = JSON.parse(r.cases || '[]'); }
@@ -365,13 +382,14 @@ export async function getCase(env: Env, id: string) {
   const c = await env.DB.prepare('SELECT * FROM cases WHERE id=?').bind(id).first<any>();
   if (!c) return null;
   const events = await listEvents(env, id);
-  const sources = (await env.DB.prepare(`SELECT id, title, kind, queue_status, created_at FROM sources WHERE case_id=?1
+  const sources = (await env.DB.prepare(`SELECT id, title, kind, queue_status, created_at, sha256,
+       (SELECT b.id FROM batches b WHERE b.source_id=sources.id AND b.status='draft' LIMIT 1) AS draft_batch FROM sources WHERE case_id=?1
      OR id IN (SELECT ev.source_id FROM evidence ev WHERE (ev.target_type='event' AND ev.target_id IN (SELECT event_id FROM case_events WHERE case_id=?1))
        OR (ev.target_type='act' AND ev.target_id IN (SELECT a.id FROM acts a JOIN case_events ce ON ce.event_id=a.event_id WHERE ce.case_id=?1)))
      ORDER BY created_at`).bind(id).all()).results as any[];
-  const people = (await env.DB.prepare(`SELECT ac.id, ac.name, ac.kind, group_concat(DISTINCT p.role) AS roles FROM participations p
+  const people = (await env.DB.prepare(`SELECT ac.id, ${NAME()} AS name, ac.kind, group_concat(DISTINCT p.role) AS roles FROM participations p
      JOIN actors ac ON ac.id=p.actor_id JOIN acts a ON a.id=p.act_id JOIN case_events ce ON ce.event_id=a.event_id
-     WHERE ce.case_id=? AND a.status NOT IN ${OUT} GROUP BY ac.id ORDER BY ac.name`).bind(id).all()).results as any[];
+     WHERE ce.case_id=? AND a.status='approved' AND ${liveRow('p')} AND a.event_id IN (SELECT id FROM events WHERE status='approved') GROUP BY ac.id ORDER BY 2`).bind(id).all()).results as any[];
   return { case: c, events, sources, people };
 }
 export async function createCase(env: Env, title: string, description: string, who: string, extra: { country?: string; period?: string } = {}) {
@@ -412,7 +430,7 @@ export async function latestCaseNarrative(env: Env, caseId: string) {
   return r ? { ...r, footnotes: JSON.parse(r.footnotes || '[]') } : null;
 }
 export async function caseFiles(env: Env, caseId: string, limit = 60) {
-  const ids = (await env.DB.prepare(`SELECT e.id FROM events e JOIN case_events ce ON ce.event_id=e.id WHERE ce.case_id=? AND e.status NOT IN ${OUT} ORDER BY e.date_start, e.created_at LIMIT ?`).bind(caseId, limit).all<any>()).results;
+  const ids = (await env.DB.prepare(`SELECT e.id FROM events e JOIN case_events ce ON ce.event_id=e.id WHERE ce.case_id=? AND e.status='approved' ORDER BY e.date_start, e.created_at LIMIT ?`).bind(caseId, limit).all<any>()).results;
   const out: any[] = [];
   for (const r of ids) { const cf = await getCaseFile(env, r.id); if (cf) out.push(cf); }
   return out;
@@ -437,10 +455,10 @@ export async function deleteCase(env: Env, caseId: string, who: string) {
 
 export async function listActors(env: Env) {
   return (await env.DB.prepare(
-    `SELECT ac.id, ac.name, ac.kind, ac.status, ac.count_min,
-       (SELECT count(*) FROM participations p WHERE p.actor_id=ac.id AND p.role IN ('perpetrator','commander')) AS as_perp,
-       (SELECT count(*) FROM participations p WHERE p.actor_id=ac.id AND p.role='victim') AS as_victim
-     FROM actors ac ORDER BY ac.kind, ac.name`
+    `SELECT ac.id, ${NAME()} AS name, ac.kind, ac.status, ac.count_min,
+       (SELECT count(*) FROM participations p JOIN acts a ON a.id=p.act_id WHERE p.actor_id=ac.id AND a.status='approved' AND ${liveRow('p')} AND p.role IN ('perpetrator','commander')) AS as_perp,
+       (SELECT count(*) FROM participations p JOIN acts a ON a.id=p.act_id WHERE p.actor_id=ac.id AND a.status='approved' AND ${liveRow('p')} AND p.role='victim') AS as_victim
+     FROM actors ac WHERE ac.status='approved' ORDER BY ac.kind, 2`
   ).all()).results;
 }
 
@@ -450,11 +468,11 @@ export async function whoDidWhat(env: Env, actorId: string) {
   const { results } = await env.DB.prepare(
     `SELECT pa.role, pa.role_detail, a.id AS act_id, a.act_type, v.label AS act_label, a.description, a.date_text, a.confidence,
        e.id AS event_id, e.title AS event_title, pl.name AS place_name,
-       (SELECT group_concat(ac2.name || ' (' || p2.role || ')', '; ') FROM participations p2 JOIN actors ac2 ON ac2.id=p2.actor_id WHERE p2.act_id=a.id AND p2.actor_id<>pa.actor_id) AS others,
+       (SELECT group_concat(${NAME('ac2')} || ' (' || p2.role || ')', '; ') FROM participations p2 JOIN actors ac2 ON ac2.id=p2.actor_id WHERE p2.act_id=a.id AND p2.actor_id<>pa.actor_id AND ${liveRow('p2')}) AS others,
        (SELECT count(*) FROM evidence ev WHERE ev.target_type='act' AND ev.target_id=a.id) AS evidence_count
      FROM participations pa JOIN acts a ON a.id=pa.act_id JOIN events e ON e.id=a.event_id
      LEFT JOIN places pl ON pl.id=a.place_id LEFT JOIN vocab v ON v.kind='act_type' AND v.code=a.act_type
-     WHERE pa.actor_id=? AND a.status NOT IN ${OUT} AND e.status NOT IN ${OUT} ORDER BY a.date_start`
+     WHERE pa.actor_id=? AND a.status='approved' AND e.status='approved' AND ${liveRow('pa')} ORDER BY a.date_start`
   ).bind(actorId).all();
   return { actor, acts: results };
 }
@@ -462,27 +480,38 @@ export async function whoDidWhat(env: Env, actorId: string) {
 export async function stats(env: Env) {
   const one = async (sql: string) => ((await env.DB.prepare(sql).first<any>())?.n ?? 0);
   return {
-    events: await one(`SELECT count(*) n FROM events WHERE status NOT IN ${OUT}`),
-    acts: await one(`SELECT count(*) n FROM acts WHERE status NOT IN ${OUT}`),
-    actors: await one('SELECT count(*) n FROM actors'),
+    events: await one("SELECT count(*) n FROM events WHERE status='approved'"),
+    acts: await one("SELECT count(*) n FROM acts WHERE status='approved' AND event_id IN (SELECT id FROM events WHERE status='approved')"),
+    actors: await one("SELECT count(*) n FROM actors WHERE status='approved'"),
+    out: await one(`SELECT count(*) n FROM events WHERE status IN ('dropped','withdrawn')`),
     sources: await one('SELECT count(*) n FROM sources'),
     drafts: await one("SELECT count(*) n FROM batches WHERE status='draft'"),
   };
 }
 
 // ---------- upload queue ----------
-export async function queueSource(env: Env, s: { title: string; url?: string; kind?: string; author_org?: string; text?: string; file?: File; case_id?: string | null }, who: string) {
+export const CONSENT: Record<string, string> = {
+  public: 'Public material (published report, press release, court decision)',
+  legal: 'The person agreed to its use for documentation and legal action',
+  internal: 'The person agreed to internal use only',
+  none: 'Consent not obtained or not known yet',
+};
+export async function queueSource(env: Env, s: { title: string; url?: string; kind?: string; author_org?: string; text?: string; file?: File; case_id?: string | null; consent?: string; provenance?: string }, who: string) {
   const id = newId('src');
-  let fileKey: string | null = null, ctype: string | null = null;
+  if (s.url && !/^https?:\/\//i.test(String(s.url).trim())) throw new Error('The link must start with http:// or https://');
+  if (!String(s.title || '').trim()) throw new Error('A source needs a title.');
+  let fileKey: string | null = null, ctype: string | null = null, sha: string | null = null, bytes: number | null = null;
   if (s.file && s.file.size) {
     fileKey = `sources/${id}/${s.file.name.replace(/[^\w.\- ]/g, '_')}`;
     ctype = s.file.type || 'application/octet-stream';
-    await env.FILES.put(fileKey, await s.file.arrayBuffer(), { httpMetadata: { contentType: ctype } });
-  }
+    const buf = await s.file.arrayBuffer();
+    sha = await sha256hex(buf); bytes = buf.byteLength; // fingerprint of the original, taken at hand-in
+    await env.FILES.put(fileKey, buf, { httpMetadata: { contentType: ctype } });
+  } else if (s.text) { sha = await sha256hex(String(s.text)); bytes = new TextEncoder().encode(String(s.text)).length; }
   await env.DB.batch([
-    env.DB.prepare('INSERT INTO sources (id,title,kind,author_org,url,text,file_key,content_type,queue_status,created_by,case_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
-      .bind(id, s.title, s.kind || 'report', s.author_org || null, s.url || null, s.text || null, fileKey, ctype, 'waiting', who, s.case_id || null),
-    env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id) VALUES (?,?,?,?,?)').bind(who, 'web', 'upload', 'source', id),
+    env.DB.prepare('INSERT INTO sources (id,title,kind,author_org,url,text,file_key,content_type,queue_status,created_by,case_id,sha256,bytes,consent,provenance) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .bind(id, String(s.title).slice(0, 300), String(s.kind || 'report').slice(0, 40), s.author_org ? String(s.author_org).slice(0, 200) : null, s.url ? String(s.url).trim().slice(0, 2000) : null, s.text ? String(s.text) : null, fileKey, ctype, 'waiting', who, typeof s.case_id === 'string' ? s.case_id : null, sha, bytes, CONSENT[String(s.consent)] ? String(s.consent) : null, s.provenance ? String(s.provenance).slice(0, 1000) : null),
+    env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind(who, who.startsWith('api:') ? 'api' : 'web', 'upload', 'source', id, `${String(s.title).slice(0, 120)}${sha ? ' · sha256 ' + sha : ''}`),
   ]);
   return { source_id: id };
 }
@@ -529,7 +558,7 @@ export function decisionStatements(env: Env, d: DecisionInput, sourceId: string,
 }
 
 export async function listDecisions(env: Env) {
-  return (await env.DB.prepare(`SELECT d.*, (SELECT count(*) FROM decision_findings f WHERE f.decision_id=d.id AND f.finding='violated') AS violations FROM decisions d ORDER BY d.decision_date DESC`).all()).results;
+  return (await env.DB.prepare(`SELECT d.*, (SELECT count(*) FROM decision_findings f WHERE f.decision_id=d.id AND f.finding='violated') AS violations FROM decisions d WHERE d.status='approved' ORDER BY d.decision_date DESC`).all()).results;
 }
 
 export async function getDecision(env: Env, id: string) {
@@ -548,7 +577,7 @@ export async function precedentDigest(env: Env, limit = 60) {
   const { results } = await env.DB.prepare(
     `SELECT d.id, d.body, d.reference, d.title, d.respondent, d.decision_date, d.outcome, d.summary,
        (SELECT group_concat(f.instrument || ' ' || f.provision || ' (' || coalesce(f.topic,'') || '): ' || f.finding, '; ') FROM decision_findings f WHERE f.decision_id=d.id) AS findings
-     FROM decisions d WHERE d.status != 'rejected' ORDER BY d.decision_date DESC LIMIT ?`).bind(limit).all();
+     FROM decisions d WHERE d.status='approved' ORDER BY d.decision_date DESC LIMIT ?`).bind(limit).all();
   return results;
 }
 
@@ -586,7 +615,7 @@ export async function latestLegalAnalysis(env: Env, eventId: string) {
 // People, groups and places that other sources also use are kept.
 export async function deleteSource(env: Env, sourceId: string, who: string) {
   const db = env.DB;
-  const src = await db.prepare('SELECT id, title, file_key FROM sources WHERE id=?').bind(sourceId).first<any>();
+  const src = await db.prepare('SELECT id, title, file_key, sha256 FROM sources WHERE id=?').bind(sourceId).first<any>();
   if (!src) return null;
   const B = `(SELECT id FROM batches WHERE source_id=?1)`;
   const EV = `(SELECT id FROM events WHERE batch_id IN ${B})`;
@@ -639,7 +668,7 @@ export async function deleteSource(env: Env, sourceId: string, who: string) {
     q(`UPDATE places SET batch_id=NULL WHERE batch_id IN ${B}`),
     q(`DELETE FROM batches WHERE source_id=?1`),
     q(`DELETE FROM sources WHERE id=?1`),
-    db.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind(who, 'web', 'delete', 'source', sourceId, src.title),
+    db.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind(who, 'web', 'delete', 'source', sourceId, `${src.title}${src.sha256 ? ' · sha256 ' + src.sha256 : ''}`),
   ];
   await db.batch(stmts);
   if (src.file_key) await env.FILES.delete(src.file_key);
@@ -658,12 +687,12 @@ export async function stopCoding(env: Env, sourceId: string, who: string) {
 export async function eventsDigest(env: Env, scope: 'unsorted' | 'all', limit = 300) {
   return (await env.DB.prepare(`SELECT e.id, e.title, e.date_text, e.date_start, p.name AS place, substr(e.summary, 1, 300) AS summary,
       (SELECT group_concat(DISTINCT a.act_type) FROM acts a WHERE a.event_id=e.id) AS acts,
-      (SELECT group_concat(DISTINCT ac.name) FROM participations pa JOIN acts a ON a.id=pa.act_id JOIN actors ac ON ac.id=pa.actor_id WHERE a.event_id=e.id AND pa.role IN ('perpetrator','commander')) AS perpetrators,
-      (SELECT group_concat(DISTINCT substr(ac.name,1,60)) FROM participations pa JOIN acts a ON a.id=pa.act_id JOIN actors ac ON ac.id=pa.actor_id WHERE a.event_id=e.id AND pa.role='victim') AS victims,
+      (SELECT group_concat(DISTINCT ${NAME()}) FROM participations pa JOIN acts a ON a.id=pa.act_id JOIN actors ac ON ac.id=pa.actor_id WHERE a.event_id=e.id AND pa.role IN ('perpetrator','commander')) AS perpetrators,
+      (SELECT group_concat(DISTINCT substr(${NAME()},1,60)) FROM participations pa JOIN acts a ON a.id=pa.act_id JOIN actors ac ON ac.id=pa.actor_id WHERE a.event_id=e.id AND pa.role='victim') AS victims,
       (SELECT group_concat(DISTINCT s.title) FROM evidence ev JOIN sources s ON s.id=ev.source_id WHERE (ev.target_type='event' AND ev.target_id=e.id) OR (ev.target_type='act' AND ev.target_id IN (SELECT id FROM acts WHERE event_id=e.id))) AS sources,
       (SELECT group_concat(c.title, ' | ') FROM case_events ce JOIN cases c ON c.id=ce.case_id WHERE ce.event_id=e.id) AS in_cases
     FROM events e LEFT JOIN places p ON p.id=e.place_id
-    WHERE e.status NOT IN ${OUT} AND (?1 = 'all' OR e.id NOT IN (SELECT event_id FROM case_events))
+    WHERE e.status='approved' AND (?1 = 'all' OR e.id NOT IN (SELECT event_id FROM case_events))
     ORDER BY e.date_start, e.created_at LIMIT ?2`).bind(scope, limit).all()).results as any[];
 }
 export async function saveCaseSuggestion(env: Env, scope: string, payload: any, who: string, via: string) {
@@ -742,4 +771,21 @@ export async function prepareRecode(env: Env, sourceId: string, note: string, wh
     env.DB.prepare(`UPDATE sources SET recode_note=?, queue_status='waiting' WHERE id=?`).bind(note, sourceId),
     env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind(who, 'web', 'recode', 'source', sourceId, note),
   ]);
+}
+
+// Events taken out of the record, for the history list
+export async function outEvents(env: Env) {
+  return (await env.DB.prepare(`SELECT e.id, e.title, e.date_text, e.status, e.status_note, e.status_by, e.status_at FROM events e WHERE e.status IN ('dropped','withdrawn') ORDER BY e.status_at DESC`).all()).results as any[];
+}
+export async function auditLog(env: Env, limit = 300) {
+  return (await env.DB.prepare("SELECT at, who, via, action, entity, entity_id, detail FROM audit WHERE action<>'usage' ORDER BY id DESC LIMIT ?").bind(limit).all()).results as any[];
+}
+// Recompute a stored file's fingerprint and compare it with the one taken at hand-in
+export async function checkIntegrity(env: Env, sourceId: string) {
+  const s = await env.DB.prepare('SELECT id, title, file_key, text, sha256, bytes, created_by, created_at FROM sources WHERE id=?').bind(sourceId).first<any>();
+  if (!s) return null;
+  let now: string | null = null;
+  if (s.file_key) { const o = await env.FILES.get(s.file_key); now = o ? await sha256hex(await o.arrayBuffer()) : null; }
+  else if (s.text) now = await sha256hex(String(s.text));
+  return { source: s, now, match: !!s.sha256 && now === s.sha256 };
 }

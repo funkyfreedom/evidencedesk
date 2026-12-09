@@ -2,16 +2,19 @@ import type { AIEnv as Env } from './ai';
 import { aiConfig } from './ai';
 import type { User } from './auth';
 import { createKey } from './api';
+import { auditLog } from './db';
 import { page, h } from './ui';
 import EXAMPLES from '../examples/public-examples.json';
 
 // Two public examples: HRW's June 2025 release on M23 killings in Goma (coded, checked, analysed)
 // and the African Commission's Communication 227/99 (coded as a precedent).
-export async function loadExamples(env: Env, who: string) {
+export async function loadExamples(env: Env, who: string, approve = false) {
   const n = await env.DB.prepare('SELECT count(*) AS n FROM events').first<any>();
   if (n && n.n > 0) return false;
   const stmts = (EXAMPLES as string[]).map(sql => env.DB.prepare(sql));
   for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
+  // In the public demo nobody can review, so the examples arrive approved. In a workspace they arrive as drafts to review.
+  if (approve) await env.DB.batch([...['events', 'acts', 'actors', 'places', 'decisions'].map(t => env.DB.prepare(`UPDATE ${t} SET status='approved' WHERE status='draft'`)), env.DB.prepare("UPDATE batches SET status='approved', reviewed_by='demo-setup', reviewed_at=datetime('now') WHERE status='draft'")]);
   await env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id) VALUES (?,?,?,?,?)').bind(who, 'web', 'load_examples', 'examples', 'public').run();
   return true;
 }
@@ -24,6 +27,7 @@ const SCOPES: Record<string, string> = {
 
 export async function adminPage(env: Env, u: User, org: string, newKey?: { key: string; label: string }) {
   const { results: keys } = await env.DB.prepare('SELECT key_hash, label, scope, created_at, revoked FROM api_keys ORDER BY created_at DESC').all<any>();
+  const log = await auditLog(env);
   const set = (v?: string) => v ? '<span class="badge b-approved">set</span>' : '<span class="badge b-rejected">not set</span>';
   return page('Administration', `
 <h1>Administration</h1><p class="sub">Signed in as ${h(u.email)}.</p>
@@ -39,11 +43,11 @@ ${newKey ? `<div class="card" role="status" style="background:var(--accent-bg)">
 <tr><td>AI model (AI_MODEL)</td><td>${h(aiConfig(env).model || 'not set')}</td></tr>
 <tr><td>AI address</td><td>${h(aiConfig(env).url || 'not set')}</td></tr>
 <tr><td>AI key (secret AI_API_KEY)</td><td>${set(env.AI_API_KEY || env.ANTHROPIC_API_KEY)}</td></tr>
-<tr><td>Code new sources automatically</td><td>${env.AUTO_CODE === 'false' ? 'off' : 'on'}</td></tr>
+<tr><td>Send new sources to the AI as soon as they are handed in (AUTO_CODE)</td><td>${env.AUTO_CODE === 'true' ? 'on' : 'off: someone clicks “Code now”'}</td></tr>
 </tbody></table>
 
 <h2>Example cases</h2>
-<p class="hint">Two public examples you can explore and delete later: Human Rights Watch's June 2025 release on M23 killings in Goma, and the African Commission's decision in DR Congo v Burundi, Rwanda and Uganda. They load only into an empty workspace.</p>
+<p class="hint">Two public examples you can review, explore and delete later: Human Rights Watch's June 2025 release on M23 killings in Goma, and the African Commission's decision in DR Congo v Burundi, Rwanda and Uganda. They load only into an empty workspace.</p>
 <form method="post" action="/admin/examples"><button class="btn ghost">Load the example cases</button></form>
 
 <h2>API keys</h2>
@@ -53,7 +57,10 @@ ${newKey ? `<div class="card" role="status" style="background:var(--accent-bg)">
  <label for="scope">What it can do</label><select id="scope" name="scope">${Object.entries(SCOPES).map(([k, v]) => `<option value="${k}">${h(v)}</option>`).join('')}</select>
  <p><button class="btn">Create key</button></p>
 </form>
-${keys.length ? `<table><thead><tr><th>Used by</th><th>Scope</th><th>Created</th><th></th></tr></thead><tbody>${keys.map(k => `<tr><td>${h(k.label)}</td><td>${h(k.scope)}</td><td>${h(k.created_at)}</td><td>${k.revoked ? '<span class="badge b-rejected">revoked</span>' : `<form method="post" action="/admin/keys/${h(k.key_hash)}/revoke"><button class="btn ghost">Revoke</button></form>`}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No keys yet.</p>'}`, '/admin', org);
+${keys.length ? `<table><thead><tr><th>Used by</th><th>Scope</th><th>Created</th><th></th></tr></thead><tbody>${keys.map(k => `<tr><td>${h(k.label)}</td><td>${h(k.scope)}</td><td>${h(k.created_at)}</td><td>${k.revoked ? '<span class="badge b-rejected">revoked</span>' : `<form method="post" action="/admin/keys/${h(k.key_hash)}/revoke"><button class="btn ghost">Revoke</button></form>`}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No keys yet.</p>'}
+<h2 id="log">Activity log</h2>
+<p class="hint">The last 300 actions: who handed in, coded, approved, dropped, withdrew or deleted what, and when (UTC). The log is kept in your database. It is deleted by the kill switch, which then leaves one line saying so.</p>
+${log.length ? `<div style="overflow-x:auto"><table><thead><tr><th>When</th><th>Who</th><th>Action</th><th>On</th><th>Detail</th></tr></thead><tbody>${log.map((l: any) => `<tr><td><span class="hint">${h(l.at)}</span></td><td>${h(l.who)}<br><span class="hint">${h(l.via || '')}</span></td><td>${h(String(l.action).replace(/_/g, ' '))}</td><td>${h(l.entity)}<br><span class="hint">${h(l.entity_id || '')}</span></td><td>${h(String(l.detail || '').slice(0, 300))}</td></tr>`).join('')}</tbody></table></div>` : '<p class="hint">Nothing yet.</p>'}`, '/admin', org);
 }
 
 // The kill switch: deletes every record and every file in one go.

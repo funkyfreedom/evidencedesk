@@ -19,7 +19,8 @@
   "r2_buckets": [{ "binding": "FILES" }],
   "queues": {
     "producers": [{ "binding": "JOBS", "queue": "evidencedesk-jobs" }],
-    "consumers": [{ "queue": "evidencedesk-jobs", "max_batch_size": 1, "max_retries": 2 }]
+    // One job at a time, so two sources for the same case never code past each other.
+    "consumers": [{ "queue": "evidencedesk-jobs", "max_batch_size": 1, "max_retries": 2, "max_concurrency": 1 }]
   },
 
   // Database migrations ship with the code and apply themselves on first request.

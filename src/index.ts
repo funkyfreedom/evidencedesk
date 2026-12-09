@@ -6,9 +6,9 @@ import { handleApi } from './api';
 import { ensureMigrated, SCHEMA_VERSION } from './migrate';
 import { currentUser, type User } from './auth';
 import { adminPage, adminPost, loadExamples, wipePage } from './admin';
-import { page, h, badge, actLabel, who, quote, checksList, networkSvg, autoNarrative, savedNarrative, faviconSvg, legalSection, findingsTable, chips } from './ui';
+import { page, h, badge, actLabel, who, quote, checksList, networkSvg, autoNarrative, savedNarrative, faviconSvg, legalSection, findingsTable, chips, safeUrl } from './ui';
 
-const VERSION = '0.8.0';
+const VERSION = '0.9.0';
 
 // Security headers on every response
 function secure(res: Response, isPublicAsset = false) {
@@ -20,7 +20,7 @@ function secure(res: Response, isPublicAsset = false) {
   h.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   h.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
   h.set('Cross-Origin-Opener-Policy', 'same-origin');
-  h.set('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+  if (!h.has('content-security-policy')) h.set('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
   if (!isPublicAsset && !h.has('cache-control')) h.set('Cache-Control', 'no-store');
   return r;
 }
@@ -30,7 +30,11 @@ const refuse = (title: string, body: string, status: number) =>
 
 async function enqueue(req: Request, env: Env, job: any, back: string) {
   if (!aiReady(env)) return Response.redirect(new URL(back.replace(/msg=\w+/, 'msg=nokey'), req.url).toString(), 303);
-  if (job.job === 'code') await env.DB.prepare("UPDATE sources SET queue_status='coding', queue_started=datetime('now') WHERE id=?").bind(job.id).run();
+  if (job.job === 'code') {
+    // One job per source at a time: a second click while the AI is working does nothing
+    const r = await env.DB.prepare("UPDATE sources SET queue_status='coding', queue_started=datetime('now') WHERE id=? AND queue_status<>'coding'").bind(job.id).run();
+    if (!r.meta.changes) return Response.redirect(new URL(back, req.url).toString(), 303);
+  }
   await env.JOBS!.send(job);
   return Response.redirect(new URL(back, req.url).toString(), 303);
 }
@@ -68,11 +72,23 @@ export default {
       if (env.DEMO_MODE === 'true') return secure(Response.json({ error: 'The demo has no API' }, { status: 404 }));
       return secure(await handleApi(req, env, p));
     }
-    if (env.DEMO_MODE === 'true') await loadExamples(env, 'demo-setup');
+    if (env.DEMO_MODE === 'true') await loadExamples(env, 'demo-setup', true);
     const u = await currentUser(req, env);
     if (!u) return secure(refuse('Sign-in required', 'This workspace is private. Open it through your organisation\'s sign-in link.', 403));
+    // Changes must come from this site's own pages: a form on another site can't act with a signed-in person's session.
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      const origin = req.headers.get('origin'), site = req.headers.get('sec-fetch-site');
+      const ok = origin ? origin === url.origin : site ? (site === 'same-origin' || site === 'none') : env.DEV_MODE === 'true';
+      if (!ok) return secure(refuse('Request refused', 'This request did not come from the workspace itself. Go back, reload the page and try again.', 403));
+    }
     if (u.demo && req.method !== 'GET') return secure(refuse('This is a read-only demo', 'Install your own copy to hand in sources and use the AI. <a href="/">Back to the demo</a>.', 403));
-    return secure(await this.route(req, env, u, url, p));
+    try {
+      return secure(await this.route(req, env, u, url, p));
+    } catch (e: any) {
+      // A mistake in a form (a bad link, a missing title) or a fault: say so on a normal page, never a blank error
+      console.error(`${req.method} ${p} failed: ${e?.message}`);
+      return secure(page('Something went wrong', `<h1>That didn't work</h1><p>${h(e?.message || 'Unknown error')}</p><p><a href="javascript:history.back()">Go back</a> · <a href="/">Home</a></p>`, p, env.ORG_NAME || 'Evidence Desk'));
+    }
   },
 
   async route(req: Request, env: Env, u: User, url: URL, p: string): Promise<Response> {
@@ -113,11 +129,14 @@ export default {
         return enqueue(req, env, { job: 'code', id: m[1] }, '/?msg=recode');
       }
       if ((m = p.match(/^\/cases\/([\w]+)\/checklist$/))) return checklistPage(env, m[1], org);
+      if ((m = p.match(/^\/sources\/([\w]+)\/integrity$/))) return integrityPage(env, m[1], org);
+      if (p === '/events/history') return historyPage(env, org);
       if ((m = p.match(/^\/events\/([\w]+)\/cases$/)) && req.method === 'POST') {
         const f = await req.formData(); let cid = String(f.get('case_id') || '');
         if (cid === '__new') cid = await D.createCase(env, String(f.get('new_case') || 'Untitled case').slice(0, 200), '', user);
         if (cid) await D.setCaseEvent(env, cid, m[1], f.get('remove') !== '1', user);
-        return Response.redirect(new URL(String(f.get('back') || `/events/${m[1]}`), req.url).toString(), 303);
+        const back = String(f.get('back') || ''); // only ever back to a page of this workspace
+        return Response.redirect(new URL(/^\/(?![\/\\])/.test(back) ? back : `/events/${m[1]}`, req.url).toString(), 303);
       }
       if (p === '/cases/suggest') {
         if (req.method === 'POST') { const f = await req.formData().catch(() => new FormData()); return enqueue(req, env, { job: 'suggest_cases', id: f.get('scope') === 'all' ? 'all' : 'unsorted' }, '/cases/suggest?msg=suggest'); }
@@ -139,6 +158,7 @@ export default {
         if (!u.admin) return refuse('Administrators only', 'Only an administrator can delete a case.', 403);
         await D.deleteCase(env, m[1], user); return Response.redirect(new URL('/cases', req.url).toString(), 303);
       }
+      if ((m = p.match(/^\/events\/([\w]+)\/(review|narrative|legal)$/)) && req.method === 'POST' && !(await env.DB.prepare("SELECT 1 FROM events WHERE id=? AND status='approved'").bind(m[1]).first())) return Response.redirect(new URL(`/events/${m[1]}?msg=notapproved`, req.url).toString(), 303);
       if ((m = p.match(/^\/events\/([\w]+)\/(review|narrative|legal)$/)) && req.method === 'POST') return enqueue(req, env, { job: m[2], id: m[1], forum: String((await req.formData().catch(() => new FormData())).get('forum') || '') }, `/events/${m[1]}?msg=${m[2]}`);
       if ((m = p.match(/^\/queue\/([\w]+)\/code$/)) && req.method === 'POST') return enqueue(req, env, { job: 'code', id: m[1] }, '/?msg=code');
       if ((m = p.match(/^\/queue\/([\w]+)\/stop$/)) && req.method === 'POST') { await D.stopCoding(env, m[1], user); return Response.redirect(new URL('/?msg=stopped', req.url).toString(), 303); }
@@ -161,7 +181,7 @@ export default {
       if (p === '/actors') return actorsList(env, org);
       if (p === '/decisions') return decisionsList(env, org);
       if ((m = p.match(/^\/decisions\/([\w]+)$/))) return decisionPage(env, m[1], org);
-      if ((m = p.match(/^\/actors\/([\w]+)$/))) return actorPage(env, m[1], org);
+      if ((m = p.match(/^\/actors\/([\w]+)$/))) return actorPage(env, m[1], org, u.admin);
       if (p === '/search') return searchPage(env, url.searchParams.get('q') || '', org);
       if ((m = p.match(/^\/files\/(.+)$/))) return file(env, decodeURIComponent(m[1]));
       if (p === '/accessibility') return page('Accessibility statement', accessibility, p, org);
@@ -177,6 +197,7 @@ const MSG: Record<string, string> = {
   stopped: 'Stopped. Nothing from this job will be saved. If the AI was already answering, that answer still counts toward your API bill.',
   deleted: 'Deleted, with its file and everything coded from it.',
   wiped: 'Everything has been deleted. The workspace is empty.',
+  notapproved: 'This event is still a draft. Review and approve it first: the AI only analyses approved records.',
   approved: 'Approved. Anything you unticked was dropped and is kept in the history with your reason.',
   withdrawn: 'Withdrawn. It is out of the record and kept in the history, and write-ups based on it are marked out of date.',
   recode: 'The AI is reading the source again with your note. The new draft appears under “Waiting for review”.',
@@ -209,9 +230,9 @@ ${cases.length ? `<table><thead><tr><th>Case</th><th>Events</th><th>Sources</th>
 <h2>Waiting for review (${drafts.length})</h2>
 ${drafts.length ? drafts.map(b => `<div class="card"><div class="row"><strong><a href="/batches/${b.id}">${h(b.source_title)}</a></strong>${badge('draft')}</div><p class="hint">Coded by ${h(b.created_by)} via ${h(b.via)} · ${h(b.created_at)}</p></div>`).join('') : '<p class="hint">Nothing to review.</p>'}
 <h2>Handed in, waiting to be coded (${queue.length})</h2>
-${queue.length ? `<table><thead><tr><th>Source</th><th>Handed in</th><th>Status</th></tr></thead><tbody>${queue.map(q => `<tr><td>${h(q.title)}${q.url ? `<br><a href="${h(q.url)}" rel="noopener">${h(q.url)}</a>` : ''}${q.file_key ? `<br><a href="/files/${encodeURIComponent(q.file_key)}">Uploaded file</a>` : ''}</td><td>${h(q.created_by)}<br><span class="hint">${h(q.created_at)}</span></td><td>${q.queue_status === 'coding' ? `<span class="badge b-draft">The AI is coding…</span><span class="hint" style="display:block;margin:4px 0">Long reports take 5 to 10 minutes. Reload to check.</span><form method="post" action="/queue/${q.id}/stop" style="display:inline"><button class="btn ghost">Stop</button></form>` : `${q.queue_status === 'stopped' ? '<span class="badge">stopped</span> ' : ''}${q.queue_status === 'failed' ? `<span class="badge b-rejected">failed</span> ${q.notes ? `<span class="hint" style="display:block;margin:4px 0">${h(String(q.notes).trim().split('\n').pop()!.replace(/^Coding failed: /, ''))}</span>` : ''}` : ''}<form method="post" action="/queue/${q.id}/code" style="display:inline"><button class="btn ghost">Code now</button></form>`}${admin ? delForm(q.id) : ''}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">Queue is empty. <a href="/upload">Hand in a source</a>.</p>'}
+${queue.length ? `<table><thead><tr><th>Source</th><th>Handed in</th><th>Status</th></tr></thead><tbody>${queue.map(q => `<tr><td>${h(q.title)}${safeUrl(q.url) ? `<br><a href="${h(safeUrl(q.url))}" rel="noopener noreferrer">${h(q.url)}</a>` : (q.url ? `<br>${h(q.url)}` : '')}${q.file_key ? `<br><a href="/files/${encodeURIComponent(q.file_key)}">Uploaded file</a>` : ''}</td><td>${h(q.created_by)}<br><span class="hint">${h(q.created_at)}</span></td><td>${q.queue_status === 'coding' ? `<span class="badge b-draft">The AI is coding…</span><span class="hint" style="display:block;margin:4px 0">Long reports take 5 to 10 minutes. Reload to check.</span><form method="post" action="/queue/${q.id}/stop" style="display:inline"><button class="btn ghost">Stop</button></form>` : `${q.queue_status === 'stopped' ? '<span class="badge">stopped</span> ' : ''}${q.queue_status === 'failed' ? `<span class="badge b-rejected">failed</span> ${q.notes ? `<span class="hint" style="display:block;margin:4px 0">${h(String(q.notes).trim().split('\n').pop()!.replace(/^Coding failed: /, ''))}</span>` : ''}` : ''}<form method="post" action="/queue/${q.id}/code" style="display:inline"><button class="btn ghost">Code now</button></form>`}${admin ? delForm(q.id) : ''}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">Queue is empty. <a href="/upload">Hand in a source</a>.</p>'}
 <h2>Recent events</h2>${eventsTable(events)}
-${!events.length && admin ? `<form method="post" action="/admin/examples" class="card"><strong>Empty workspace.</strong> Load two public example cases to see how it works (Human Rights Watch on Goma, and an African Commission decision). <p><button class="btn">Load the examples</button></p></form>` : ''}`, '/', org);
+${!s.sources && admin ? `<form method="post" action="/admin/examples" class="card"><strong>Empty workspace.</strong> Load two public example cases to see how it works (Human Rights Watch on Goma, and an African Commission decision). <p><button class="btn">Load the examples</button></p></form>` : ''}`, '/', org);
 }
 
 function eventsTable(events: any[], opts: { removeFrom?: string } = {}) {
@@ -243,10 +264,35 @@ ${tips.length ? `<h3>Tips for the interviews</h3><ul>${tips.map((t: any) => `<li
   return page(`Go back and ask: ${g.case.title}`, `<p class="hint noprint"><a href="/cases">Cases</a> / <a href="/cases/${id}">${h(g.case.title)}</a> / Checklist</p>
 <h1>Go back and ask</h1>
 <p class="sub">${h(g.case.title)}: what to collect on the next visit. When you have it, hand it in to this case and the AI adds it to the events and says which gaps it closes.</p>
+<div class="warnbox"><strong>Before you go back to a witness.</strong> Every new interview has a cost for the person, and repeated accounts by the same witness can be used against them in court. Ask only what the case really needs, prefer documents, photos and other witnesses where they can fill the gap, and for survivors of sexual violence, children and people in distress, leave detailed questioning to trained interviewers. Ask open questions ("What happened next?"), never questions that suggest the answer. Get informed consent again.</div>
 <p class="row noprint"><a class="btn" href="javascript:print()">Print the checklist</a><a class="btn ghost" href="/upload?case=${id}">Hand in new evidence</a></p>
 ${noReview ? `<p class="hint noprint">${noReview} event${noReview > 1 ? 's have' : ' has'} no AI check yet, so ${noReview > 1 ? 'they show' : 'it shows'} only the automatic gaps. Open an event and use "Check this case" for witness questions.</p>` : ''}
 ${blocks.length ? blocks.join('') : '<p>No open gaps found.</p>'}
 <p class="hint" style="margin-top:30px">Printed ${new Date().toISOString().slice(0, 10)}. Keep it safe: it names people and places.</p>`, '/cases', org);
+}
+
+async function integrityPage(env: Env, id: string, org: string) {
+  const r = await D.checkIntegrity(env, id);
+  if (!r) return page('Not found', '<h1>Source not found</h1>', '/', org);
+  const s = r.source;
+  return page('Integrity check', `<p class="hint"><a href="/">Home</a> / Integrity check</p><h1>Integrity check</h1>
+<p class="sub">${h(s.title)}</p>
+${!s.sha256 ? '<div class="warnbox"><strong>No fingerprint on record.</strong> This source was handed in before fingerprints were taken, or its text has not been captured yet.</div>' : r.match ? '<div class="card" role="status" style="background:var(--accent-bg)"><strong>Unchanged.</strong> The stored original matches the fingerprint taken when it was handed in.</div>' : '<div class="warnbox"><strong>Does not match.</strong> The stored original is missing or differs from the fingerprint taken at hand-in. Do not rely on it until you know why.</div>'}
+<table><tbody>
+<tr><td>Handed in by</td><td>${h(s.created_by || '')}</td></tr>
+<tr><td>Handed in (UTC)</td><td>${h(s.created_at || '')}</td></tr>
+<tr><td>Size</td><td>${s.bytes != null ? h(s.bytes) + ' bytes' : ''}</td></tr>
+<tr><td>Fingerprint at hand-in (SHA-256)</td><td><code style="word-break:break-all">${h(s.sha256 || 'none')}</code></td></tr>
+<tr><td>Fingerprint now</td><td><code style="word-break:break-all">${h(r.now || 'not available')}</code></td></tr>
+</tbody></table>
+<p class="hint">A fingerprint is a code worked out from the exact content of the file. Change one character and the code changes. Note it in your own records when you hand a source in: it lets you show later that the original was not altered.</p>`, '/', org);
+}
+
+async function historyPage(env: Env, org: string) {
+  const list = await D.outEvents(env);
+  return page('Dropped and withdrawn', `<p class="hint"><a href="/events">Events</a> / Dropped and withdrawn</p><h1>Dropped and withdrawn events</h1>
+<p class="sub">Events taken out of the record, at review or later. They count nowhere, and stay here so anyone can see what was taken out, by whom and why. Acts taken out of an event that is still in the record are listed on that event's page.</p>
+${list.length ? `<table><thead><tr><th>Event</th><th>Status</th><th>Why</th><th>Who and when</th></tr></thead><tbody>${list.map(x => `<tr><td><a href="/events/${x.id}">${h(x.title)}</a>${x.date_text ? `<br><span class="hint">${h(x.date_text)}</span>` : ''}</td><td>${badge(x.status)}</td><td>${h(x.status_note || '')}</td><td><span class="hint">${h(x.status_by || '')}<br>${h(x.status_at || '')}</span></td></tr>`).join('')}</tbody></table>` : '<p class="hint">Nothing has been dropped or withdrawn.</p>'}`, '/events', org);
 }
 
 async function suggestPage(env: Env, org: string, msg?: string | null) {
@@ -334,7 +380,7 @@ ${c.description || c.country || c.period ? `<p class="sub">${h([c.description, c
 
 <h2 id="sources">Sources</h2>
 <p class="row noprint"><a class="btn" href="/upload?case=${c.id}">Hand in sources for this case</a><span class="hint">Several at once is fine. The AI adds new accounts to the events already here, so 5 testimonies about one massacre stay one event.</span></p>
-${sources.length ? `<table><thead><tr><th>Source</th><th>Type</th><th>Handed in</th><th>Status</th></tr></thead><tbody>${sources.map((s: any) => `<tr><td>${h(s.title)}</td><td>${h(String(s.kind || '').replace(/_/g, ' '))}</td><td><span class="hint">${h(s.created_at)}</span></td><td>${badge(s.queue_status || 'coded')}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No sources yet.</p>'}
+${sources.length ? `<table><thead><tr><th>Source</th><th>Type</th><th>Handed in</th><th>Status</th></tr></thead><tbody>${sources.map((s: any) => `<tr><td>${h(s.title)}</td><td>${h(String(s.kind || '').replace(/_/g, ' '))}</td><td><span class="hint">${h(s.created_at)}</span><br><a class="hint" href="/sources/${s.id}/integrity">Integrity check</a></td><td>${s.draft_batch ? `<a href="/batches/${s.draft_batch}">${badge('draft')} Review it</a>` : badge(s.queue_status || 'coded')}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No sources yet.</p>'}
 
 <h2 id="events">Events</h2>
 <p class="hint">Each event is one incident. Open one for its own map, narrative and legal analysis.</p>
@@ -382,6 +428,8 @@ ${done ? `<div class="card" role="status" style="background:var(--accent-bg)"><s
  <label for="title">Title</label><input id="title" name="title" required placeholder="e.g. Testimony of a market trader, Goma">
  <label for="kind">Type</label><select id="kind" name="kind"><option value="report">Report or press release</option><option value="written_testimony">Written testimony</option><option value="oral_testimony">Oral testimony (transcript)</option><option value="document">Other document</option><option value="media">Photo or video</option></select>
  <label for="author_org">From</label><input id="author_org" name="author_org" placeholder="Organisation or person who produced it">
+ <label for="consent">Consent</label><select id="consent" name="consent"><option value="">Choose…</option>${Object.entries(D.CONSENT).map(([k, v]) => `<option value="${k}">${h(v)}</option>`).join('')}</select><p class="hint">For testimonies: what did the person agree to? Record it now, while you know. It shows on the review page.</p>
+ <label for="provenance">How it reached you (optional)</label><input id="provenance" name="provenance" placeholder="e.g. Interview by A.B. in Goma on 3 March, recorded with consent, transcribed by C.D."><p class="hint">Who collected it, when, where and how. This is the start of its chain of custody.</p>
  <label for="url">Link</label><input id="url" name="url" type="url" placeholder="https://">
  <label for="file">Files</label><input id="file" name="file" type="file" multiple accept=".pdf,.doc,.docx,.txt,.jpg,.jpeg,.png,.mp3,.m4a,.mp4"><p class="hint">Pick one or several files. Each one becomes its own source. PDF, Word (.docx), text or image. PDFs up to ${MAX_PDF_MB} MB: for a bigger report, save only the pages you need. Audio is stored, but needs a transcript before coding.</p>
  <label for="text">Or paste the text</label><textarea id="text" name="text"></textarea>
@@ -395,7 +443,7 @@ async function uploadPost(req: Request, env: Env, user: string) {
   let caseId = String(f.get('case_id') || '');
   if (caseId === '__new') caseId = String(f.get('new_case') || '').trim() ? await D.createCase(env, String(f.get('new_case')).slice(0, 200), '', user) : '';
   const files = (f.getAll('file') as any[]).filter(x => x && typeof x !== 'string' && x.size);
-  const base = { title: String(f.get('title') || 'Untitled'), kind: String(f.get('kind') || 'report'), author_org: String(f.get('author_org') || ''), case_id: caseId || null };
+  const base = { title: String(f.get('title') || 'Untitled'), kind: String(f.get('kind') || 'report'), author_org: String(f.get('author_org') || ''), case_id: caseId || null, consent: String(f.get('consent') || ''), provenance: String(f.get('provenance') || '') };
   const ids: string[] = [];
   if (files.length) for (const file of files) ids.push((await D.queueSource(env, { ...base, title: files.length > 1 ? `${base.title}: ${file.name}` : base.title, url: files.length === 1 ? String(f.get('url') || '') : '', text: files.length === 1 ? String(f.get('text') || '') : '', file }, user)).source_id);
   else ids.push((await D.queueSource(env, { ...base, url: String(f.get('url') || ''), text: String(f.get('text') || '') }, user)).source_id);
@@ -407,9 +455,12 @@ async function uploadPost(req: Request, env: Env, user: string) {
 async function eventsList(env: Env, org: string, caseId?: string | null) {
   const cases = await D.listCases(env);
   const cur = cases.find(c => c.id === caseId);
+  const st = await D.stats(env);
   return page('Events', `<h1>Events</h1><p class="sub">An event is one incident: what happened, when and where. Its acts say who did what to whom. Group events into <a href="/cases">cases</a>.</p>
 ${cases.length ? `<form method="get" class="row noprint" style="margin:0 0 14px"><label for="fcase" style="margin:0">Case</label><select id="fcase" name="case" style="width:auto" onchange="this.form.submit()"><option value="">All events</option><option value="none"${caseId === 'none' ? ' selected' : ''}>In no case</option>${cases.map(c => `<option value="${c.id}"${c.id === caseId ? ' selected' : ''}>${h(c.title)}</option>`).join('')}</select><noscript><button class="btn ghost">Show</button></noscript>${cur ? `<a href="/cases/${cur.id}">Open the case</a>` : ''}</form>` : ''}
-${eventsTable(await D.listEvents(env, caseId) as any[])}`, '/events', org);
+${st.drafts ? `<div class="card" role="status" style="background:var(--warn-bg)"><strong>${st.drafts} source${st.drafts > 1 ? 's are' : ' is'} waiting for review.</strong> Their events appear here once approved. <a href="/">Review now</a></div>` : ''}
+${eventsTable(await D.listEvents(env, caseId) as any[])}
+${st.out ? `<p class="hint" style="margin-top:14px"><a href="/events/history">Dropped and withdrawn events (${st.out})</a></p>` : ''}`, '/events', org);
 }
 
 function actBlock(a: any, opts: { keep?: boolean; withdraw?: boolean } = {}) {
@@ -422,7 +473,10 @@ ${opts.withdraw ? `<details class="noprint" style="margin-top:10px"><summary cla
 }
 
 async function casePage(env: Env, id: string, org: string, msg?: string | null, admin = false) {
-  const cf = await D.getCaseFile(env, id);
+  const st: any = await env.DB.prepare(`SELECT e.status, e.batch_id, (SELECT count(*) FROM acts a WHERE a.event_id=e.id AND a.status='draft') AS draft_acts FROM events e WHERE e.id=?`).bind(id).first();
+  const isDraft = st?.status === 'draft';
+  // An approved event shows the record. A draft shows as a preview, clearly marked.
+  const cf = await D.getCaseFile(env, id, st && st.status !== 'approved' ? { preview: true } : {});
   if (!cf) return page('Not found', '<h1>Case not found</h1>', '/events', org);
   const { event: e, acts, checks, latest_review: r, responses } = cf as any;
   const narrative = await D.latestNarrative(env, id);
@@ -434,6 +488,7 @@ async function casePage(env: Env, id: string, org: string, msg?: string | null, 
   const high = checks.filter((c: any) => c.level === 'high').length, med = checks.filter((c: any) => c.level === 'medium').length;
   return page(e.title, `
 ${notice(msg)}<p class="hint noprint"><a href="/events">Events</a> / ${h(e.title)}</p>
+${isDraft ? `<div class="warnbox"><strong>Draft, not yet part of the record.</strong> This is a preview of what the AI proposes. It counts in no case, map or analysis until someone approves it. <a href="/batches/${h(st.batch_id)}">Review it</a></div>` : (st?.draft_acts ? `<div class="warnbox">A draft from another source proposes ${st.draft_acts} more act${st.draft_acts > 1 ? 's' : ''} for this event. They aren't shown here until approved. <a href="/">See what's waiting for review</a></div>` : '')}
 ${['withdrawn', 'dropped', 'rejected'].includes(e.status) ? `<div class="warnbox"><strong>This event is out of the record (${h(e.status)}).</strong> ${h(e.status_note || '')} ${e.status_by ? `· ${h(e.status_by)}, ${h(e.status_at || '')}` : ''}</div>` : ''}
 <h1>${h(e.title)}</h1>
 <div class="row">${e.date_text ? `<span>${h(e.date_text)}</span>` : ''}${e.place_name ? `<span class="hint">${h(e.place_name)}</span>` : ''}${badge(e.status)}${r ? badge(r.readiness) : ''}</div>
@@ -484,14 +539,15 @@ async function batchPage(env: Env, id: string, org: string, admin = false, msg?:
 ${notice(msg)}<p class="hint"><a href="/">Home</a> / Review</p>
 <h1>Review: ${h(batch.source_title)}</h1>
 <div class="row">${badge(batch.status)}<span class="hint">${events.length} events · ${nActs} acts · ${actors.length} people and groups · coded by ${h(batch.created_by)} via ${h(batch.via)}</span></div>
-${batch.source_url ? `<p><a href="${h(batch.source_url)}" rel="noopener">Open the original source</a></p>` : ''}
+${safeUrl(batch.source_url) ? `<p><a href="${h(safeUrl(batch.source_url))}" rel="noopener noreferrer">Open the original source</a></p>` : ''}
 ${batch.summary ? `<p>${h(batch.summary)}</p>` : ''}
+${batch.source_id ? `<p class="hint">Original handed in by ${h(batch.source_by || '')} on ${h(batch.source_at || '')} UTC${batch.source_sha ? ` · fingerprint ${h(String(batch.source_sha).slice(0, 16))}…` : ''} · <a href="/sources/${h(batch.source_id)}/integrity">Integrity check</a><br>Consent: ${h(D.CONSENT[batch.source_consent] || 'not recorded')}${batch.source_provenance ? ` · How it reached us: ${h(batch.source_provenance)}` : ''}</p>${batch.source_consent === 'none' || batch.source_consent === 'internal' ? `<div class="warnbox"><strong>Check consent before using this.</strong> ${batch.source_consent === 'none' ? 'Consent was not obtained or is not known.' : 'The person agreed to internal use only.'} Do not share what comes from this source outside your organisation, or send it to an outside AI service, unless that is covered.</div>` : ''}` : ''}
 <form method="post" action="/batches/${batch.id}/case" class="row noprint card" style="margin:12px 0"><label for="case_id" style="margin:0">Put all ${events.length} events in a case</label>${caseSelect(cases)}<button class="btn ghost">Add them</button></form>
 ${admin && batch.source_id ? `<p class="noprint">${delForm(batch.source_id)}</p>` : ''}
 ${batch.flags.length ? `<div class="card flags"><strong>Check these before approving</strong><ul>${batch.flags.map((f: string) => `<li>${h(f)}</li>`).join('')}</ul></div>` : ''}
 ${draft ? `<div class="card noprint" style="margin:14px 0"><strong>How to review</strong><p class="hint" style="margin:4px 0 0">Read each item next to the source. Untick anything the source doesn't really support, or that you want to keep out for now, then approve the rest. Dropped items aren't deleted: they stay in the history with your reason. You can't edit a fact here: if something is misread, use “Read this source again with a note” below; if it's missing, hand in more evidence.</p></div>
 <form method="post" action="/batches/${batch.id}/items" id="itemsform">` : ''}
-${events.map((cf: any) => { const own = cf.event.batch_id === batch.id; return `<h2>${draft && own ? `<label class="keep big"><input type="checkbox" name="keep_event" value="${h(cf.event.id)}" checked> Keep</label> ` : ''}<a href="/events/${cf.event.id}">${h(cf.event.title)}</a>${own ? '' : ' <span class="badge">existing event</span>'}</h2><p class="hint">${h([cf.event.date_text, cf.event.place_name].filter(Boolean).join(' · '))}${draft && own ? ' · unticking the event drops all its acts' : ''}</p>${cf.event.summary ? `<p>${h(cf.event.summary)}</p>` : ''}${cf.acts.filter((a: any) => a.batch_id === batch.id || !draft).map((a: any) => actBlock(a, { keep: draft && a.batch_id === batch.id })).join('')}${draft ? cf.acts.filter((a: any) => a.batch_id !== batch.id && a.evidence.some((q: any) => q.source_id === batch.source_id)).map((a: any) => `<div class="card"><span class="badge">existing act</span> <strong>${h(actLabel(a))}</strong> <span class="hint">this source adds people or quotes to it</span></div>`).join('') : ''}`; }).join('')}
+${events.map((cf: any) => { const own = cf.event.batch_id === batch.id; return `<h2>${draft && own ? `<label class="keep big"><input type="checkbox" name="keep_event" value="${h(cf.event.id)}" checked> Keep</label> ` : ''}<a href="/events/${cf.event.id}">${h(cf.event.title)}</a>${own ? '' : ' <span class="badge">existing event</span>'}</h2><p class="hint">${h([cf.event.date_text, cf.event.place_name].filter(Boolean).join(' · '))}${draft && own ? ' · unticking the event drops all its acts' : ''}</p>${cf.event.summary ? `<p>${h(cf.event.summary)}</p>` : ''}${cf.acts.filter((a: any) => a.batch_id === batch.id || !draft).map((a: any) => actBlock(a, { keep: draft && a.batch_id === batch.id })).join('')}${draft ? cf.acts.filter((a: any) => a.batch_id !== batch.id && a.evidence.some((q: any) => q.source_id === batch.source_id)).map((a: any) => `<div class="card"><span class="badge">existing act</span> <strong>${h(actLabel(a))}</strong> <span class="hint">already in the record. This source adds the quotes below, and any new people named in them. They count once you approve this draft.</span>${a.evidence.filter((q: any) => q.source_id === batch.source_id).map(quote).join('')}</div>`).join('') : ''}`; }).join('')}
 ${draft ? `<div class="card noprint sticky-approve"><label for="dnote">Why are you dropping the unticked items? (optional, kept in the history)</label><input id="dnote" name="note" placeholder="e.g. second-hand account only; date contradicts other sources"><p class="row" style="margin:10px 0 0"><button class="btn">Approve what's ticked</button></p></div></form>
 <form method="post" class="noprint" style="margin:10px 0"><button class="btn bad" name="decision" value="reject">Reject everything from this source</button></form>` : ''}
 ${admin && batch.source_id ? `<details class="noprint card" style="margin:18px 0"><summary><strong>Read this source again with a note</strong></summary><p class="hint">For coding mistakes only, when the source is right but the AI misread it. Write what it got wrong; it reads the same source again and you review a fresh draft. It can only use what the source says.</p><form method="post" action="/sources/${h(batch.source_id)}/recode"><label for="rnote">Your note to the AI</label><textarea id="rnote" name="note" required placeholder="e.g. The 15-year-old boy is one of the 11 bodies, not a separate victim."></textarea><p><button class="btn ghost">Read it again</button></p></form>${draft ? '<p class="hint">This draft will be set aside.</p>' : ''}</details>` : ''}
@@ -512,11 +568,14 @@ async function actorsList(env: Env, org: string) {
 <table><thead><tr><th>Name</th><th>Type</th><th>As perpetrator</th><th>As victim</th></tr></thead><tbody>${list.map(a => `<tr><td><a href="/actors/${a.id}">${h(a.name)}</a></td><td>${h(a.kind)}</td><td>${a.as_perp || ''}</td><td>${a.as_victim || ''}</td></tr>`).join('')}</tbody></table>`, '/actors', org);
 }
 
-async function actorPage(env: Env, id: string, org: string) {
+async function actorPage(env: Env, id: string, org: string, admin = false) {
   const w = await D.whoDidWhat(env, id) as any;
   if (!w) return page('Not found', '<h1>Not found</h1>', '/actors', org);
   const a = w.actor;
-  return page(a.name, `<p class="hint"><a href="/actors">People and groups</a> / ${h(a.name)}</p><h1>${h(a.name)}</h1>
+  const prot = a.sensitive && a.pseudonym;
+  const shown = prot ? a.pseudonym : a.name;
+  return page(shown, `<p class="hint"><a href="/actors">People and groups</a> / ${h(shown)}</p><h1>${h(shown)}</h1>
+${prot ? `<div class="warnbox"><strong>Protected identity.</strong> This person is shown under a pseudonym everywhere, including in what is sent to the AI for analysis. ${admin ? `Name on record: ${h(a.name)}. ` : 'Administrators can see the name on record. '}The name may still appear inside quotes and in the original source.</div>` : ''}
 <div class="row">${badge(a.kind)}${a.count_min ? `<span class="hint">at least ${a.count_min}${a.identified_count ? `, ${a.identified_count} identified` : ''}</span>` : ''}</div>${a.description ? `<p>${h(a.description)}</p>` : ''}
 <h2>Involved in ${w.acts.length} acts</h2>
 <table><thead><tr><th>When</th><th>Act</th><th>Role</th><th>Others involved</th><th>Case</th></tr></thead><tbody>${w.acts.map((x: any) => `<tr><td>${h(x.date_text || '')}<br><span class="hint">${h(x.place_name || '')}</span></td><td>${h(x.act_label || x.act_type)} ${badge(x.confidence)}</td><td>${h(x.role_detail || x.role)}</td><td>${h(x.others || '')}</td><td><a href="/events/${x.event_id}">${h(x.event_title)}</a></td></tr>`).join('')}</tbody></table>`, '/actors', org);
@@ -529,10 +588,20 @@ async function searchPage(env: Env, q: string, org: string) {
 ${q ? `<p class="hint">${res.length} results</p>${res.map(r => `<div class="card"><span class="badge">${h(r.entity)}</span> ${link(r) ? `<a href="${link(r)}"><strong>${h(r.title)}</strong></a>` : `<strong>${h(r.title)}</strong>`}<p class="hint" style="margin:4px 0 0">${String(r.snip || '').split('<mark>').map((s: string, i: number) => i ? '<mark>' + h(s.split('</mark>')[0]) + '</mark>' + h(s.split('</mark>')[1] || '') : h(s)).join('')}</p></div>`).join('')}` : ''}`, '/search', org);
 }
 
+// Uploaded files are served as downloads, never as pages: a file can't run scripts in the workspace.
+const INLINE = new Set(['application/pdf', 'image/png', 'image/jpeg', 'image/webp', 'image/gif', 'text/plain']);
 async function file(env: Env, key: string) {
+  if (!key.startsWith('sources/') || key.includes('..')) return new Response('Not found', { status: 404 });
   const obj = await env.FILES.get(key);
   if (!obj) return new Response('Not found', { status: 404 });
-  return new Response(obj.body, { headers: { 'content-type': obj.httpMetadata?.contentType || 'application/octet-stream', 'content-disposition': 'inline' } });
+  const type = (obj.httpMetadata?.contentType || '').split(';')[0].trim().toLowerCase();
+  const inline = INLINE.has(type);
+  const name = key.split('/').pop()!.replace(/[^\w.\- ]/g, '_');
+  return new Response(obj.body, { headers: {
+    'content-type': inline ? type : 'application/octet-stream',
+    'content-disposition': `${inline ? 'inline' : 'attachment'}; filename="${name}"`,
+    'content-security-policy': "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:",
+  } });
 }
 
 async function decisionsList(env: Env, org: string) {
@@ -548,7 +617,7 @@ async function decisionPage(env: Env, id: string, org: string) {
 <h1>${h(d.title)}</h1>
 <div class="row">${d.reference ? `<span>${h(d.reference)}</span>` : ''}<span class="hint">${h(d.body)}</span>${d.decision_date ? `<span class="hint">${h(d.decision_date)}</span>` : ''}${badge(d.status)}</div>
 <p class="hint">Complainant: ${h(d.complainant || 'not recorded')} · Respondent: ${h(d.respondent || 'not recorded')} · Stage: ${h(d.stage || '')} · Outcome: ${h((d.outcome || '').replace(/_/g, ' '))}</p>
-${d.summary ? `<p>${h(d.summary)}</p>` : ''}${d.source_url ? `<p><a href="${h(d.source_url)}" rel="noopener">Read the decision</a></p>` : ''}
+${d.summary ? `<p>${h(d.summary)}</p>` : ''}${safeUrl(d.source_url) ? `<p><a href="${h(safeUrl(d.source_url))}" rel="noopener noreferrer">Read the decision</a></p>` : ''}
 <h2>Findings</h2>${findingsTable(d.findings)}
 ${d.remedies.length ? `<h2>Remedies and recommendations</h2><ul>${d.remedies.map((r: string) => `<li>${h(r)}</li>`).join('')}</ul>` : ''}
 ${d.events.length ? `<h2>Facts coded from this decision</h2><ul>${d.events.map((e: any) => `<li><a href="/events/${e.id}">${h(e.title)}</a> <span class="hint">${h(e.date_text || '')}</span></li>`).join('')}</ul>` : ''}`, '/decisions', org);
