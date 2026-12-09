@@ -8,7 +8,7 @@ import { currentUser, type User } from './auth';
 import { adminPage, adminPost, loadExamples } from './admin';
 import { page, h, badge, actLabel, who, quote, checksList, networkSvg, autoNarrative, savedNarrative, faviconSvg, legalSection, findingsTable } from './ui';
 
-const VERSION = '0.2.1';
+const VERSION = '0.2.2';
 
 // Security headers on every response
 function secure(res: Response, isPublicAsset = false) {
@@ -88,9 +88,14 @@ export default {
       if ((m = p.match(/^\/events\/([\w]+)$/))) return casePage(env, m[1], org, url.searchParams.get('msg'));
       if ((m = p.match(/^\/events\/([\w]+)\/(review|narrative|legal)$/)) && req.method === 'POST') return enqueue(req, env, { job: m[2], id: m[1], forum: String((await req.formData()).get('forum') || '') }, `/events/${m[1]}?msg=${m[2]}`);
       if ((m = p.match(/^\/queue\/([\w]+)\/code$/)) && req.method === 'POST') return enqueue(req, env, { job: 'code', id: m[1] }, '/?msg=code');
+      if ((m = p.match(/^\/queue\/([\w]+)\/stop$/)) && req.method === 'POST') { await D.stopCoding(env, m[1], user); return Response.redirect(new URL('/?msg=stopped', req.url).toString(), 303); }
+      if ((m = p.match(/^\/sources\/([\w]+)\/delete$/)) && req.method === 'POST') {
+        if (!u.admin) return refuse('Administrators only', 'Only an administrator can delete a source.', 403);
+        await D.deleteSource(env, m[1], user); return Response.redirect(new URL('/?msg=deleted', req.url).toString(), 303);
+      }
       if ((m = p.match(/^\/batches\/([\w]+)$/))) {
         if (req.method === 'POST' && !u.admin) return refuse('Reviewers only', 'Only an administrator can approve or reject a batch.', 403);
-        return req.method === 'POST' ? batchDecide(req, env, m[1], user) : batchPage(env, m[1], org);
+        return req.method === 'POST' ? batchDecide(req, env, m[1], user) : batchPage(env, m[1], org, u.admin);
       }
       if (p === '/actors') return actorsList(env, org);
       if (p === '/decisions') return decisionsList(env, org);
@@ -107,19 +112,23 @@ export default {
 };
 
 const MSG: Record<string, string> = {
-  code: 'Claude is coding this source. The draft appears under “Waiting for review” in a minute or two.',
+  code: 'Claude is coding this source. A short text takes a minute or two, a long report 5 to 10 minutes. The draft then appears under “Waiting for review”.',
+  stopped: 'Stopped. Nothing from this job will be saved. If Claude was already answering, that answer still counts toward your API bill.',
+  deleted: 'Deleted, with its file and everything coded from it.',
   review: 'Claude is checking this case. Refresh in a minute to see the legal review.',
   narrative: 'Claude is writing the court narrative. Refresh in a minute.',
   legal: 'Claude is building the legal analysis. Refresh in a minute or two.',
   nokey: 'The Claude API key is not set yet. Add ANTHROPIC_API_KEY as a Cloudflare secret to switch this on.',
 };
+const delForm = (id: string) => `<details class="del" style="display:inline-block;margin-left:6px"><summary class="btn ghost" style="display:inline-block">Delete</summary><form method="post" action="/sources/${id}/delete" style="margin-top:6px"><span class="hint">Deletes the file and anything coded from it. This can't be undone.</span><br><button class="btn bad">Yes, delete it</button></form></details>`;
 const notice = (m?: string | null) => m && MSG[m] ? `<div class="card" role="status" style="background:var(--accent-bg)">${MSG[m]}</div>` : '';
 
 async function home(env: Env, org: string, msg?: string | null, admin = false) {
   const s = await D.stats(env);
   // A job that crashed (for example out of memory) never reports back: after 20 minutes, show it as failed.
+  await env.DB.prepare("UPDATE sources SET queue_status='coded' WHERE queue_status IN ('coding','failed') AND id IN (SELECT source_id FROM batches)").run();
   await env.DB.prepare("UPDATE sources SET queue_status='failed', notes=coalesce(notes,'') || '\nCoding stopped without finishing. The file may be too big. Try a smaller file, or Code now to retry.' WHERE queue_status='coding' AND (queue_started IS NULL OR queue_started < datetime('now','-20 minutes'))").run();
-  const queue = (await env.DB.prepare("SELECT id,title,url,file_key,created_by,created_at,queue_status,notes FROM sources WHERE queue_status IN ('waiting','coding','failed') ORDER BY created_at").all()).results as any[];
+  const queue = (await env.DB.prepare("SELECT id,title,url,file_key,created_by,created_at,queue_status,notes FROM sources WHERE queue_status IN ('waiting','coding','failed','stopped') ORDER BY created_at").all()).results as any[];
   const drafts = await D.listBatches(env, 'draft') as any[];
   const events = (await D.listEvents(env) as any[]).slice(0, 6);
   return page('Home', `
@@ -131,7 +140,7 @@ ${notice(msg)}<h1>${h(org)}</h1><p class="sub">Hand in testimonies and reports, 
 <h2>Waiting for review (${drafts.length})</h2>
 ${drafts.length ? drafts.map(b => `<div class="card"><div class="row"><strong><a href="/batches/${b.id}">${h(b.source_title)}</a></strong>${badge('draft')}</div><p class="hint">Coded by ${h(b.created_by)} via ${h(b.via)} · ${h(b.created_at)}</p></div>`).join('') : '<p class="hint">Nothing to review.</p>'}
 <h2>Handed in, waiting to be coded (${queue.length})</h2>
-${queue.length ? `<table><thead><tr><th>Source</th><th>Handed in</th><th>Status</th></tr></thead><tbody>${queue.map(q => `<tr><td>${h(q.title)}${q.url ? `<br><a href="${h(q.url)}" rel="noopener">${h(q.url)}</a>` : ''}${q.file_key ? `<br><a href="/files/${encodeURIComponent(q.file_key)}">Uploaded file</a>` : ''}</td><td>${h(q.created_by)}<br><span class="hint">${h(q.created_at)}</span></td><td>${q.queue_status === 'coding' ? '<span class="badge b-draft">Claude is coding…</span>' : `${q.queue_status === 'failed' ? `<span class="badge b-rejected">failed</span> ${q.notes ? `<span class="hint" style="display:block;margin:4px 0">${h(String(q.notes).trim().split('\n').pop()!.replace(/^Coding failed: /, ''))}</span>` : ''}` : ''}<form method="post" action="/queue/${q.id}/code" style="display:inline"><button class="btn ghost">Code now</button></form>`}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">Queue is empty. <a href="/upload">Hand in a source</a>.</p>'}
+${queue.length ? `<table><thead><tr><th>Source</th><th>Handed in</th><th>Status</th></tr></thead><tbody>${queue.map(q => `<tr><td>${h(q.title)}${q.url ? `<br><a href="${h(q.url)}" rel="noopener">${h(q.url)}</a>` : ''}${q.file_key ? `<br><a href="/files/${encodeURIComponent(q.file_key)}">Uploaded file</a>` : ''}</td><td>${h(q.created_by)}<br><span class="hint">${h(q.created_at)}</span></td><td>${q.queue_status === 'coding' ? `<span class="badge b-draft">Claude is coding…</span><span class="hint" style="display:block;margin:4px 0">Long reports take 5 to 10 minutes. Reload to check.</span><form method="post" action="/queue/${q.id}/stop" style="display:inline"><button class="btn ghost">Stop</button></form>` : `${q.queue_status === 'stopped' ? '<span class="badge">stopped</span> ' : ''}${q.queue_status === 'failed' ? `<span class="badge b-rejected">failed</span> ${q.notes ? `<span class="hint" style="display:block;margin:4px 0">${h(String(q.notes).trim().split('\n').pop()!.replace(/^Coding failed: /, ''))}</span>` : ''}` : ''}<form method="post" action="/queue/${q.id}/code" style="display:inline"><button class="btn ghost">Code now</button></form>`}${admin ? delForm(q.id) : ''}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">Queue is empty. <a href="/upload">Hand in a source</a>.</p>'}
 <h2>Recent cases</h2>${eventsTable(events)}
 ${!events.length && admin ? `<form method="post" action="/admin/examples" class="card"><strong>Empty workspace.</strong> Load two public example cases to see how it works (Human Rights Watch on Goma, and an African Commission decision). <p><button class="btn">Load the examples</button></p></form>` : ''}`, '/', org);
 }
@@ -217,7 +226,7 @@ ${r.guidance.length ? `<h3>Guidance for the next testimonies</h3><ul>${r.guidanc
 ${responses.length ? `<h2>Responses</h2><ul>${responses.map((x: any) => `<li>${h(x.date_text || '')} ${h(x.actor_name || '')}: ${h(x.action)}${x.result ? ` (${h(x.result)})` : ''}</li>`).join('')}</ul>` : ''}`, '/events', org);
 }
 
-async function batchPage(env: Env, id: string, org: string) {
+async function batchPage(env: Env, id: string, org: string, admin = false) {
   const b = await D.getBatch(env, id);
   if (!b) return page('Not found', '<h1>Batch not found</h1>', '/', org);
   const { batch, events, actors } = b as any;
@@ -228,6 +237,7 @@ async function batchPage(env: Env, id: string, org: string) {
 <div class="row">${badge(batch.status)}<span class="hint">${events.length} events · ${nActs} acts · ${actors.length} people and groups · coded by ${h(batch.created_by)} via ${h(batch.via)}</span></div>
 ${batch.source_url ? `<p><a href="${h(batch.source_url)}" rel="noopener">Open the original source</a></p>` : ''}
 ${batch.summary ? `<p>${h(batch.summary)}</p>` : ''}
+${admin && batch.source_id ? `<p class="noprint">${delForm(batch.source_id)}</p>` : ''}
 ${batch.flags.length ? `<div class="card flags"><strong>Check these before approving</strong><ul>${batch.flags.map((f: string) => `<li>${h(f)}</li>`).join('')}</ul></div>` : ''}
 ${batch.status === 'draft' ? `<form method="post" class="row noprint" style="margin:14px 0"><button class="btn" name="decision" value="approve">Approve all</button><button class="btn bad" name="decision" value="reject">Reject</button><span class="hint">Approving makes the records part of the database. You can still edit later.</span></form>` : ''}
 ${events.map((cf: any) => `<h2><a href="/events/${cf.event.id}">${h(cf.event.title)}</a></h2><p class="hint">${h([cf.event.date_text, cf.event.place_name].filter(Boolean).join(' · '))}</p>${cf.event.summary ? `<p>${h(cf.event.summary)}</p>` : ''}${cf.acts.map(actBlock).join('')}`).join('')}

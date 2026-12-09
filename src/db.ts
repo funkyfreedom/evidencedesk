@@ -200,7 +200,7 @@ export async function ingestBatch(env: Env, input: IngestInput, who: string, via
   stmts.push(db.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)')
     .bind(who, via, 'ingest', 'batch', batchId, `${Object.keys(eventMap).length} events, ${actCount} acts, ${Object.keys(actorMap).length} actors`));
 
-  if (input.source.existing_id) stmts.push(db.prepare("UPDATE sources SET queue_status='coded' WHERE id=? AND queue_status='waiting'").bind(sourceId));
+  if (input.source.existing_id) stmts.push(db.prepare("UPDATE sources SET queue_status='coded' WHERE id=? AND queue_status IN ('waiting','coding','failed')").bind(sourceId));
   await db.batch(stmts); // atomic: all or nothing
   return {
     batch_id: batchId, source_id: sourceId, status: 'draft',
@@ -371,7 +371,7 @@ export async function listQueue(env: Env) {
 }
 
 export async function markCoded(env: Env, sourceId: string) {
-  await env.DB.prepare("UPDATE sources SET queue_status='coded' WHERE id=? AND queue_status='waiting'").bind(sourceId).run();
+  await env.DB.prepare("UPDATE sources SET queue_status='coded' WHERE id=? AND queue_status IN ('waiting','coding','failed')").bind(sourceId).run();
 }
 
 // ---------- narratives ----------
@@ -444,4 +444,51 @@ export async function saveLegalAnalysis(env: Env, a: any, who: string, via: stri
 export async function latestLegalAnalysis(env: Env, eventId: string) {
   const r = await env.DB.prepare('SELECT * FROM legal_analyses WHERE event_id=? ORDER BY created_at DESC LIMIT 1').bind(eventId).first<any>();
   return r ? { ...r, analysis: JSON.parse(r.analysis) } : null;
+}
+
+
+// Deletes a source, its file, and everything coded from it (its batches and their records).
+// People, groups and places that other sources also use are kept.
+export async function deleteSource(env: Env, sourceId: string, who: string) {
+  const db = env.DB;
+  const src = await db.prepare('SELECT id, title, file_key FROM sources WHERE id=?').bind(sourceId).first<any>();
+  if (!src) return null;
+  const B = `(SELECT id FROM batches WHERE source_id=?1)`;
+  const EV = `(SELECT id FROM events WHERE batch_id IN ${B})`;
+  const ACT = `(SELECT id FROM acts WHERE batch_id IN ${B} OR event_id IN ${EV})`;
+  const DEC = `(SELECT id FROM decisions WHERE source_id=?1 OR batch_id IN ${B})`;
+  const q = (sql: string) => db.prepare(sql).bind(sourceId);
+  const stmts = [
+    q(`DELETE FROM search_index WHERE (entity='event' AND id IN ${EV}) OR (entity='source' AND id=?1)`),
+    q(`DELETE FROM evidence WHERE source_id=?1 OR batch_id IN ${B} OR (target_type='act' AND target_id IN ${ACT}) OR (target_type='event' AND target_id IN ${EV}) OR (target_type='participation' AND target_id IN (SELECT id FROM participations WHERE batch_id IN ${B} OR act_id IN ${ACT}))`),
+    q(`DELETE FROM participations WHERE batch_id IN ${B} OR act_id IN ${ACT}`),
+    q(`DELETE FROM responses WHERE batch_id IN ${B} OR event_id IN ${EV}`),
+    q(`DELETE FROM case_reviews WHERE event_id IN ${EV}`),
+    q(`DELETE FROM narratives WHERE event_id IN ${EV}`),
+    q(`DELETE FROM legal_analyses WHERE event_id IN ${EV}`),
+    q(`DELETE FROM acts WHERE id IN ${ACT}`),
+    q(`DELETE FROM events WHERE id IN ${EV}`),
+    q(`DELETE FROM decision_findings WHERE decision_id IN ${DEC} OR batch_id IN ${B}`),
+    q(`DELETE FROM decisions WHERE id IN ${DEC}`),
+    // People and places from these batches, unless something else still points at them
+    q(`DELETE FROM search_index WHERE entity='actor' AND id IN (SELECT id FROM actors WHERE batch_id IN ${B} AND id NOT IN (SELECT actor_id FROM participations) AND id NOT IN (SELECT actor_id FROM responses WHERE actor_id IS NOT NULL))`),
+    q(`DELETE FROM actors WHERE batch_id IN ${B} AND id NOT IN (SELECT actor_id FROM participations) AND id NOT IN (SELECT actor_id FROM responses WHERE actor_id IS NOT NULL)`),
+    q(`UPDATE actors SET batch_id=NULL WHERE batch_id IN ${B}`),
+    q(`DELETE FROM places WHERE batch_id IN ${B} AND id NOT IN (SELECT place_id FROM events WHERE place_id IS NOT NULL) AND id NOT IN (SELECT place_id FROM acts WHERE place_id IS NOT NULL) AND id NOT IN (SELECT parent_id FROM places WHERE parent_id IS NOT NULL)`),
+    q(`UPDATE places SET batch_id=NULL WHERE batch_id IN ${B}`),
+    q(`DELETE FROM batches WHERE source_id=?1`),
+    q(`DELETE FROM sources WHERE id=?1`),
+    db.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind(who, 'web', 'delete', 'source', sourceId, src.title),
+  ];
+  await db.batch(stmts);
+  if (src.file_key) await env.FILES.delete(src.file_key);
+  return src;
+}
+
+// Stops a coding job: it won't be retried, and if Claude is still answering, the answer is thrown away.
+export async function stopCoding(env: Env, sourceId: string, who: string) {
+  await env.DB.batch([
+    env.DB.prepare("UPDATE sources SET queue_status='stopped', notes=coalesce(notes,'') || ? WHERE id=? AND queue_status IN ('waiting','coding')").bind(`\nStopped by ${who}.`, sourceId),
+    env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id) VALUES (?,?,?,?,?)').bind(who, 'web', 'stop', 'source', sourceId),
+  ]);
 }

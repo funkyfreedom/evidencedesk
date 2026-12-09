@@ -75,7 +75,8 @@ const htmlToText = (html: string) => html
 // 1. Auto-code a queued source into a draft batch
 export async function codeSource(env: ClaudeEnv, sourceId: string) {
   const s = await env.DB.prepare('SELECT * FROM sources WHERE id=?').bind(sourceId).first<any>();
-  if (!s) throw new Error('Source not found');
+  if (!s) throw new PermanentError('Source not found (it may have been deleted).');
+  if (s.queue_status === 'stopped' || s.queue_status === 'coded') return null;
   await env.DB.prepare("UPDATE sources SET queue_status='coding', queue_started=datetime('now') WHERE id=?").bind(sourceId).run();
   const content: any[] = [];
   let text = s.text || '';
@@ -122,6 +123,8 @@ export async function codeSource(env: ClaudeEnv, sourceId: string) {
   content.push({ type: 'text', text: `Source title: ${s.title}\nType: ${s.kind}\nFrom: ${s.author_org || 'unknown'}\nLink: ${s.url || 'none'}\n\nVOCABULARY (use only these act types and roles):\n${JSON.stringify(vocab)}\n\nKNOWN ACTORS (use existing_id when clearly the same):\n${JSON.stringify(known)}\n\nCode this source now with one ingest_batch call. Set source.existing_id to "${sourceId}". Do not include source.text.` });
   try {
     const { input, usage } = await callClaude(env, CODING_RULES, content, 'ingest_batch', 64000);
+    const now = await env.DB.prepare('SELECT queue_status FROM sources WHERE id=?').bind(sourceId).first<any>();
+    if (!now || now.queue_status === 'stopped') return null; // stopped or deleted while Claude was working
     input.source = { ...(input.source || {}), title: s.title, existing_id: sourceId };
     if (text) input.source.text = undefined;
     const out = await D.ingestBatch(env, input, 'auto-coder', `claude-api:${env.CODER_MODEL || 'claude-opus-5-5'}`);
