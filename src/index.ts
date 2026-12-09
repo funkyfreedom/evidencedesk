@@ -1,6 +1,6 @@
 import * as D from './db';
 import type { ClaudeEnv as Env } from './claude';
-import { codeSource, reviewCase, writeNarrative, analyseCase } from './claude';
+import { codeSource, reviewCase, writeNarrative, analyseCase, PermanentError, MAX_PDF_MB } from './claude';
 import { handleMcp } from './mcp';
 import { handleApi } from './api';
 import { ensureMigrated, SCHEMA_VERSION } from './migrate';
@@ -8,7 +8,7 @@ import { currentUser, type User } from './auth';
 import { adminPage, adminPost, loadExamples } from './admin';
 import { page, h, badge, actLabel, who, quote, checksList, networkSvg, autoNarrative, savedNarrative, faviconSvg, legalSection, findingsTable } from './ui';
 
-const VERSION = '0.2.0';
+const VERSION = '0.2.1';
 
 // Security headers on every response
 function secure(res: Response, isPublicAsset = false) {
@@ -30,7 +30,7 @@ const refuse = (title: string, body: string, status: number) =>
 
 async function enqueue(req: Request, env: Env, job: any, back: string) {
   if (!env.ANTHROPIC_API_KEY) return Response.redirect(new URL(back.replace(/msg=\w+/, 'msg=nokey'), req.url).toString(), 303);
-  if (job.job === 'code') await env.DB.prepare("UPDATE sources SET queue_status='coding' WHERE id=?").bind(job.id).run();
+  if (job.job === 'code') await env.DB.prepare("UPDATE sources SET queue_status='coding', queue_started=datetime('now') WHERE id=?").bind(job.id).run();
   await env.JOBS!.send(job);
   return Response.redirect(new URL(back, req.url).toString(), 303);
 }
@@ -41,11 +41,17 @@ export default {
     await ensureMigrated(env.DB);
     for (const msg of batch.messages) {
       const j = msg.body;
-      if (j.job === 'code') await codeSource(env, j.id);
-      if (j.job === 'review') await reviewCase(env, j.id, j.forum);
-      if (j.job === 'narrative') await writeNarrative(env, j.id);
-      if (j.job === 'legal') await analyseCase(env, j.id, j.forum);
-      msg.ack();
+      try {
+        if (j.job === 'code') await codeSource(env, j.id);
+        if (j.job === 'review') await reviewCase(env, j.id, j.forum);
+        if (j.job === 'narrative') await writeNarrative(env, j.id);
+        if (j.job === 'legal') await analyseCase(env, j.id, j.forum);
+        msg.ack();
+      } catch (e: any) {
+        console.error(`Job ${j.job} ${j.id} failed: ${e?.message}`);
+        // Retrying a rejected request or a bad file only repeats the error, so drop it.
+        if (e instanceof PermanentError) msg.ack(); else msg.retry({ delaySeconds: 30 });
+      }
     }
   },
   async fetch(req: Request, env: Env): Promise<Response> {
@@ -111,6 +117,8 @@ const notice = (m?: string | null) => m && MSG[m] ? `<div class="card" role="sta
 
 async function home(env: Env, org: string, msg?: string | null, admin = false) {
   const s = await D.stats(env);
+  // A job that crashed (for example out of memory) never reports back: after 20 minutes, show it as failed.
+  await env.DB.prepare("UPDATE sources SET queue_status='failed', notes=coalesce(notes,'') || '\nCoding stopped without finishing. The file may be too big. Try a smaller file, or Code now to retry.' WHERE queue_status='coding' AND (queue_started IS NULL OR queue_started < datetime('now','-20 minutes'))").run();
   const queue = (await env.DB.prepare("SELECT id,title,url,file_key,created_by,created_at,queue_status,notes FROM sources WHERE queue_status IN ('waiting','coding','failed') ORDER BY created_at").all()).results as any[];
   const drafts = await D.listBatches(env, 'draft') as any[];
   const events = (await D.listEvents(env) as any[]).slice(0, 6);
@@ -143,7 +151,7 @@ ${done ? `<div class="card" role="status" style="background:var(--accent-bg)"><s
  <label for="kind">Type</label><select id="kind" name="kind"><option value="report">Report or press release</option><option value="written_testimony">Written testimony</option><option value="oral_testimony">Oral testimony (transcript)</option><option value="document">Other document</option><option value="media">Photo or video</option></select>
  <label for="author_org">From</label><input id="author_org" name="author_org" placeholder="Organisation or person who produced it">
  <label for="url">Link</label><input id="url" name="url" type="url" placeholder="https://">
- <label for="file">File</label><input id="file" name="file" type="file" accept=".pdf,.doc,.docx,.txt,.jpg,.jpeg,.png,.mp3,.m4a,.mp4"><p class="hint">PDF works best. Audio is stored, but needs a transcript before coding.</p>
+ <label for="file">File</label><input id="file" name="file" type="file" accept=".pdf,.doc,.docx,.txt,.jpg,.jpeg,.png,.mp3,.m4a,.mp4"><p class="hint">PDF, Word (.docx), text or image. PDFs up to ${MAX_PDF_MB} MB: for a bigger report, save only the pages you need. Audio is stored, but needs a transcript before coding.</p>
  <label for="text">Or paste the text</label><textarea id="text" name="text"></textarea>
  <p class="hint">Testimonies can identify people at risk. Only hand in what your organisation is allowed to store here.</p>
  <p><button class="btn" type="submit">Hand in</button></p>

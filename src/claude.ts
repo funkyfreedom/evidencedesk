@@ -5,7 +5,8 @@ import { CODING_RULES } from './prompts/coding_rules';
 import { REVIEW_RULES } from './prompts/review_rules';
 import { LEGAL_RULES } from './prompts/legal_rules';
 
-// Calls the Claude API with a forced tool, so the answer is always structured.
+// Calls the Claude API with one tool and asks for the answer through it, so it is always structured.
+// (Newer models refuse a forced tool_choice, so the instruction goes in the system prompt.)
 // The key lives in a Cloudflare secret (ANTHROPIC_API_KEY); the model is a variable.
 export interface ClaudeEnv extends Env { ANTHROPIC_API_KEY?: string; CODER_MODEL?: string; JOBS?: Queue<any> }
 
@@ -19,17 +20,50 @@ async function callClaude(env: ClaudeEnv, system: string, content: any[], toolNa
     body: JSON.stringify({
       model: env.CODER_MODEL || 'claude-opus-5-5',
       max_tokens: maxTokens,
-      system,
+      system: `${system}\n\nAnswer only by calling the ${toolName} tool, once, with the complete result. Do not reply in plain text.`,
       tools: [tool(toolName)],
-      tool_choice: { type: 'tool', name: toolName },
+      tool_choice: { type: 'auto' },
       messages: [{ role: 'user', content }],
     }),
   });
-  if (!res.ok) throw new Error(`Claude API ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  if (!res.ok) { const msg = `Claude API ${res.status}: ${(await res.text()).slice(0, 300)}`; throw (res.status >= 400 && res.status < 500 && res.status !== 429) ? new PermanentError(msg) : new Error(msg); }
   const data: any = await res.json();
   const use = data.content.find((c: any) => c.type === 'tool_use');
-  if (!use) throw new Error('Claude returned no structured result');
+  if (!use) throw new PermanentError('Claude answered without the structured result. Try again, or hand in a shorter source.');
   return { input: use.input, usage: data.usage };
+}
+
+export const MAX_PDF_MB = 24;
+
+// An error that retrying won't fix (bad file, rejected request): the queue drops it at once.
+export class PermanentError extends Error {}
+
+const b64 = (buf: Uint8Array) => { let bin = ''; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000)); return btoa(bin); };
+
+// Reads the text of a .docx: it is a zip, and the text sits in word/document.xml.
+export async function docxText(zip: Uint8Array): Promise<string> {
+  const dv = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+  let eocd = -1;
+  for (let i = zip.length - 22; i >= Math.max(0, zip.length - 65557); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) throw new Error('This Word file looks damaged (not a valid .docx).');
+  const count = dv.getUint16(eocd + 10, true);
+  let p = dv.getUint32(eocd + 16, true);
+  for (let n = 0; n < count; n++) {
+    const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true);
+    const nlen = dv.getUint16(p + 28, true), xlen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true);
+    const local = dv.getUint32(p + 42, true);
+    const fname = new TextDecoder().decode(zip.subarray(p + 46, p + 46 + nlen));
+    p += 46 + nlen + xlen + clen;
+    if (fname !== 'word/document.xml') continue;
+    const start = local + 30 + dv.getUint16(local + 26, true) + dv.getUint16(local + 28, true);
+    const data = zip.subarray(start, start + csize);
+    const xml = method === 0 ? new TextDecoder().decode(data)
+      : await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+    return xml.replace(/<w:tab\/>/g, '\t').replace(/<w:br[^>]*\/>/g, '\n').replace(/<\/w:p>/g, '\n\n')
+      .replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&')
+      .replace(/\n{3,}/g, '\n\n').trim();
+  }
+  throw new Error('No document text found in this Word file.');
 }
 
 const htmlToText = (html: string) => html
@@ -42,18 +76,45 @@ const htmlToText = (html: string) => html
 export async function codeSource(env: ClaudeEnv, sourceId: string) {
   const s = await env.DB.prepare('SELECT * FROM sources WHERE id=?').bind(sourceId).first<any>();
   if (!s) throw new Error('Source not found');
-  await env.DB.prepare("UPDATE sources SET queue_status='coding' WHERE id=?").bind(sourceId).run();
+  await env.DB.prepare("UPDATE sources SET queue_status='coding', queue_started=datetime('now') WHERE id=?").bind(sourceId).run();
   const content: any[] = [];
   let text = s.text || '';
-  if (s.file_key && s.content_type === 'application/pdf') {
-    const obj = await env.FILES.get(s.file_key);
-    const buf = new Uint8Array(await obj!.arrayBuffer());
-    let bin = ''; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
-    content.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: btoa(bin) } });
-  } else if (!text && s.url) {
-    const r = await fetch(s.url, { headers: { 'user-agent': 'EvidenceDesk/0.1' } });
-    text = htmlToText(await r.text());
-    await env.DB.prepare('UPDATE sources SET text=? WHERE id=?').bind(text, sourceId).run();
+  const ct = String(s.content_type || '');
+  const name = String(s.file_key || '').toLowerCase();
+  try {
+    if (s.file_key && !text) {
+      const head = await env.FILES.head(s.file_key);
+      if (!head) throw new Error('The uploaded file is missing from storage.');
+      const mb = head.size / 1048576;
+      if (ct === 'application/pdf' || name.endsWith('.pdf')) {
+        // The Claude API takes requests up to 32 MB, and base64 adds a third. Big files would also
+        // run the worker out of memory, so stop here with a clear message instead.
+        if (mb > MAX_PDF_MB) throw new Error(`This PDF is ${mb.toFixed(0)} MB. Claude can read PDFs up to about ${MAX_PDF_MB} MB. Split it, or save only the pages you need (Print, then Save as PDF), and hand that in.`);
+        const buf = new Uint8Array(await (await env.FILES.get(s.file_key))!.arrayBuffer());
+        content.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: b64(buf) } });
+      } else if (name.endsWith('.docx') || ct.includes('wordprocessingml')) {
+        if (mb > 20) throw new Error(`This Word file is ${mb.toFixed(0)} MB, too big to read here. Save it as a smaller PDF or paste the text.`);
+        text = await docxText(new Uint8Array(await (await env.FILES.get(s.file_key))!.arrayBuffer()));
+        if (!text.trim()) throw new Error('No text found in this Word file.');
+        await env.DB.prepare('UPDATE sources SET text=? WHERE id=?').bind(text, sourceId).run();
+      } else if (name.endsWith('.txt') || name.endsWith('.md') || ct.startsWith('text/')) {
+        text = await (await env.FILES.get(s.file_key))!.text();
+        await env.DB.prepare('UPDATE sources SET text=? WHERE id=?').bind(text, sourceId).run();
+      } else if (/\.(jpe?g|png|webp|gif)$/.test(name) || ct.startsWith('image/')) {
+        if (mb > 5) throw new Error(`This image is ${mb.toFixed(1)} MB. Claude takes images up to 5 MB.`);
+        const media = ct.startsWith('image/') ? ct : name.endsWith('.png') ? 'image/png' : name.endsWith('.webp') ? 'image/webp' : name.endsWith('.gif') ? 'image/gif' : 'image/jpeg';
+        content.push({ type: 'image', source: { type: 'base64', media_type: media, data: b64(new Uint8Array(await (await env.FILES.get(s.file_key))!.arrayBuffer())) } });
+      } else {
+        throw new Error('Claude can read PDF, Word (.docx), text and image files. For an old .doc, audio or video, hand in a PDF or a transcript instead.');
+      }
+    } else if (!text && s.url) {
+      const r = await fetch(s.url, { headers: { 'user-agent': 'EvidenceDesk/0.1' } });
+      text = htmlToText(await r.text());
+      await env.DB.prepare('UPDATE sources SET text=? WHERE id=?').bind(text, sourceId).run();
+    }
+  } catch (e: any) {
+    await env.DB.prepare("UPDATE sources SET queue_status='failed', notes=coalesce(notes,'') || ? WHERE id=?").bind(`\nCoding failed: ${e.message}`, sourceId).run();
+    throw new PermanentError(e.message);
   }
   if (text) content.push({ type: 'text', text: `SOURCE TEXT:\n\n${text}` });
   const vocab = await D.getVocab(env);
