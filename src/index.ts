@@ -10,7 +10,7 @@ import { currentUser, type User } from './auth';
 import { adminPage, adminPost, loadExamples, wipePage } from './admin';
 import { page, h, badge, actLabel, who, quote, checksList, networkSvg, autoNarrative, savedNarrative, faviconSvg, legalSection, findingsTable, chips, safeUrl, setDemo } from './ui';
 
-const VERSION = '0.11.0';
+const VERSION = '0.12.0';
 
 // Security headers on every response
 function secure(res: Response, isPublicAsset = false) {
@@ -696,17 +696,17 @@ async function file(env: Env, key: string) {
 // One tick box per instrument, grouped by family, each with where its text comes from
 function lawChecks(on: Set<string>, disabled = false) {
   const fams = [...new Set(L.LAW.map(i => i.family))];
-  return fams.map(f => `<fieldset style="border:0;padding:0;margin:14px 0 0"><legend style="font-weight:700;margin-bottom:4px">${h(f)}</legend>${L.LAW.filter(i => i.family === f).map(i => `<label style="display:flex;gap:10px;align-items:flex-start;font-weight:400;margin:8px 0"><input type="checkbox" name="on" value="${h(i.id)}" ${on.has(i.id) ? 'checked' : ''} ${disabled ? 'disabled' : ''} style="width:auto;margin-top:5px"><span><a href="/law/${h(i.id)}">${h(i.title)}</a> <span class="hint">(${i.year}) · ${i.articles.filter(a => a.n !== 'Preamble').length} articles · text from ${h(i.publisher)}</span></span></label>`).join('')}</fieldset>`).join('');
+  return fams.map(f => `<fieldset style="border:0;padding:0;margin:14px 0 0"><legend style="font-weight:700;margin-bottom:4px">${h(f)}</legend>${L.LAW.filter(i => i.family === f).map(i => `<label style="display:flex;gap:10px;align-items:flex-start;font-weight:400;margin:8px 0"><input type="checkbox" name="on" value="${h(i.id)}" ${on.has(i.id) ? 'checked' : ''} ${disabled ? 'disabled' : ''} style="width:auto;margin-top:5px"><span><a href="/law/${h(i.id)}">${h(i.title)}</a> <span class="hint">(${i.year}) · ${i.articles.length} ${h(i.unit.toLowerCase())}s · text from ${h(i.publisher)}</span></span></label>`).join('')}</fieldset>`).join('');
 }
 async function lawPage(env: Env, org: string, admin = false, msg?: string | null) {
   const on = await L.selection(env);
   const decisions = await D.listDecisions(env) as any[];
   return page('Law', `${notice(msg)}<h1>Law library</h1>
-<p class="sub">The treaties below come with Evidence Desk, article by article. Tick the ones your work rests on. A legal analysis may quote only the ticked treaties and the decisions in your own library, and every quote is compared with the official text.</p>
+<p class="sub">The treaties below come with Evidence Desk, article by article. Tick the ones your work rests on. A legal analysis may quote only the ticked treaties and the decisions in your own library, and every quote is compared with the text in this library.</p>
 <form method="post" class="card">${lawChecks(on, !admin)}
 ${admin ? '<p style="margin-top:16px"><button class="btn">Save the selection</button></p>' : '<p class="hint" style="margin-top:14px">An administrator chooses the selection.</p>'}</form>
 <div class="card"><h2 style="margin-top:0">Where the texts come from</h2>
-<p>Each text was downloaded from the official publisher named next to it and split into articles by a script. Nothing was typed or edited by hand. Open a treaty to see its source link, the date it was retrieved and the fingerprint of the downloaded page. This edition of the library was built on ${h(L.LAW_BUILT)}.</p>
+<p>Each text was downloaded from the source named next to it and split into articles by a script. Most come from the University of Minnesota Human Rights Library, a long-standing public collection of these texts, and the African Charter from the African Commission's own site. Nothing was typed or edited by hand. Open a treaty to see its source link, the date it was retrieved and the fingerprint of the downloaded page. This edition of the library was built on ${h(L.LAW_BUILT)}.</p>
 <p class="hint">Not in the library: which States have ratified what (check the treaty body's own page), national laws, and case law. Add decisions and local jurisprudence yourself, below.</p></div>
 <h2>Your own decisions and case law</h2>
 <p>${decisions.length ? `${decisions.length} decision${decisions.length > 1 ? 's' : ''} in your library.` : 'None yet.'} Hand in a decision of a court or treaty body as a file or a link, and the AI codes it as a precedent, finding by finding.</p>
@@ -717,14 +717,14 @@ function instrumentPage(id: string, org: string) {
   if (!i) return page('Not found', '<h1>Not in the law library</h1><p><a href="/law">Back to the law library</a></p>', '/law', org);
   let part = '';
   return page(i.short, `<p class="hint"><a href="/law">Law library</a> / ${h(i.short)}</p><h1>${h(i.title)}</h1>
-<div class="card"><table><tbody>
-<tr><td>Adopted</td><td>${i.year}</td></tr>
+<div class="card"><table style="table-layout:fixed;width:100%"><tbody>
+<tr><td style="width:34%">Adopted</td><td>${i.year}</td></tr>
 <tr><td>Text from</td><td>${h(i.publisher)}</td></tr>
-<tr><td>Official page</td><td><a href="${h(safeUrl(i.source_url))}" rel="noopener noreferrer">${h(i.source_url)}</a></td></tr>
+<tr><td>Source page</td><td style="overflow-wrap:anywhere"><a href="${h(safeUrl(i.source_url))}" rel="noopener noreferrer">${h(i.source_url)}</a></td></tr>
 <tr><td>Retrieved</td><td>${h(i.retrieved)}</td></tr>
 <tr><td>Fingerprint of the downloaded page (SHA-256)</td><td><code style="word-break:break-all">${h(i.sha256)}</code></td></tr>
-</tbody></table><p class="hint">The text below is as published on that page on that date, split into articles by a script. For anything you file, check the official page: it prevails. Whether a State is bound depends on ratification, which is not recorded here.</p></div>
-${i.articles.map(a => `${a.part && a.part !== part ? `<h2>${h(part = a.part)}</h2>` : ''}<section id="art-${h(a.n)}" style="scroll-margin-top:80px"><h3>${a.n === 'Preamble' ? 'Preamble' : `Article ${h(a.n)}`}${a.heading ? `: ${h(a.heading)}` : ''}</h3>${a.text.split('\n').map(t => `<p>${h(t)}</p>`).join('')}</section>`).join('')}`, '/law', org);
+</tbody></table><p class="hint">The text below is as published on that page on that date, split into articles by a script. For anything you file, check it against the treaty's official publication, which prevails. Whether a State is bound depends on ratification, which is not recorded here.</p>${i.note ? `<div class="warnbox"><strong>About this copy.</strong> ${h(i.note)}</div>` : ''}</div>
+${i.articles.map(a => `${a.part && a.part !== part ? `<h2>${h(part = a.part)}</h2>` : ''}<section id="art-${h(a.n)}" style="scroll-margin-top:80px"><h3>${a.n === 'Preamble' ? 'Preamble' : `${h(i.unit)} ${h(a.n)}`}${a.heading ? `: ${h(a.heading)}` : ''}</h3>${a.text.split('\n').map(t => `<p>${h(t)}</p>`).join('')}</section>`).join('')}`, '/law', org);
 }
 
 async function decisionsList(env: Env, org: string) {

@@ -6,7 +6,7 @@ import { quoteChecker } from './db';
 import PACK from '../law/pack.json';
 
 export interface Article { n: string; heading: string; part: string; text: string }
-export interface Instrument { id: string; title: string; short: string; family: string; year: number; publisher: string; source_url: string; retrieved: string; default_on: boolean; sha256: string; articles: Article[] }
+export interface Instrument { id: string; title: string; short: string; family: string; year: number; publisher: string; source_url: string; retrieved: string; default_on: boolean; sha256: string; unit: string; note: string; articles: Article[] }
 export const LAW: Instrument[] = (PACK as any).instruments;
 export const LAW_BUILT: string = (PACK as any).built;
 export const instrument = (id: string) => LAW.find(i => i.id === id);
@@ -58,7 +58,7 @@ export function totalChars(ids: Set<string>) { return LAW.filter(i => ids.has(i.
 export function lawText(ids: Set<string>, picked?: Set<string>) {
   return LAW.filter(i => ids.has(i.id)).map(i => {
     const arts = i.articles.filter(a => !picked || picked.has(ref(i, a)));
-    return arts.length ? `### ${i.title} (${i.year}) [instrument_id: ${i.id}]\n` + arts.map(a => `Article ${a.n}${a.heading ? ' (' + a.heading + ')' : ''}:\n${a.text}`).join('\n\n') : '';
+    return arts.length ? `### ${i.title} (${i.year}) [instrument_id: ${i.id}]\n` + arts.map(a => `${i.unit} ${a.n}${a.heading ? ' (' + a.heading + ')' : ''}:\n${a.text}`).join('\n\n') : '';
   }).filter(Boolean).join('\n\n');
 }
 // When the AI can't be asked which articles it needs: score articles by the words of the facts
@@ -76,11 +76,11 @@ export function checkLawCited(input: any, ids: Set<string>) {
   const kept: any[] = []; let removed = 0;
   for (const c of list) {
     const i = c && ids.has(String(c.instrument_id)) ? instrument(String(c.instrument_id)) : undefined;
-    const n = String(c?.article ?? '').replace(/^art(icle)?\.?\s*/i, '').trim();
+    const n = String(c?.article ?? '').replace(/^(art(icle)?|principle|rule)\.?\s*/i, '').trim();
     const a = i?.articles.find(x => x.n.toLowerCase() === n.toLowerCase());
     if (!i || !a) { removed++; continue; }
     const v = c.quote ? quoteChecker(a.text, true)(String(c.quote)) : null;
-    kept.push({ instrument_id: i.id, instrument: i.short, article: a.n, heading: a.heading, quote: c.quote ? String(c.quote).slice(0, 1200) : '', used_for: c.used_for ? String(c.used_for).slice(0, 400) : '', verified: v });
+    kept.push({ instrument_id: i.id, instrument: i.short, unit: i.unit, article: a.n, heading: a.heading, quote: c.quote ? String(c.quote).slice(0, 1200) : '', used_for: c.used_for ? String(c.used_for).slice(0, 400) : '', verified: v });
   }
   input.law_cited = kept;
   if (removed) input.removed_law = removed;
