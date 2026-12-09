@@ -109,6 +109,13 @@ export default {
         if (!u.admin) return refuse('Administrators only', 'Only an administrator can delete a source.', 403);
         await D.deleteSource(env, m[1], user); return Response.redirect(new URL('/?msg=deleted', req.url).toString(), 303);
       }
+      if ((m = p.match(/^\/batches\/([\w]+)\/case$/)) && req.method === 'POST') {
+        const f = await req.formData(); let cid = String(f.get('case_id') || '');
+        if (cid === '__new') cid = String(f.get('new_case') || '').trim() ? await D.createCase(env, String(f.get('new_case')).slice(0, 200), '', user) : '';
+        const b: any = await D.getBatch(env, m[1]);
+        if (cid && b) { for (const cf of b.events) await D.setCaseEvent(env, cid, cf.event.id, true, user); await env.DB.prepare('UPDATE sources SET case_id=coalesce(case_id, ?) WHERE id=?').bind(cid, b.batch.source_id).run(); }
+        return Response.redirect(new URL(cid ? `/cases/${cid}` : `/batches/${m[1]}`, req.url).toString(), 303);
+      }
       if ((m = p.match(/^\/batches\/([\w]+)$/))) {
         if (req.method === 'POST' && !u.admin) return refuse('Reviewers only', 'Only an administrator can approve or reject a batch.', 403);
         return req.method === 'POST' ? batchDecide(req, env, m[1], user) : batchPage(env, m[1], org, u.admin);
@@ -300,6 +307,7 @@ async function batchPage(env: Env, id: string, org: string, admin = false) {
   const b = await D.getBatch(env, id);
   if (!b) return page('Not found', '<h1>Batch not found</h1>', '/', org);
   const { batch, events, actors } = b as any;
+  const cases = await D.listCases(env);
   const nActs = events.reduce((s: number, e: any) => s + e.acts.length, 0);
   return page(`Review: ${batch.source_title}`, `
 <p class="hint"><a href="/">Home</a> / Review</p>
@@ -307,6 +315,7 @@ async function batchPage(env: Env, id: string, org: string, admin = false) {
 <div class="row">${badge(batch.status)}<span class="hint">${events.length} events · ${nActs} acts · ${actors.length} people and groups · coded by ${h(batch.created_by)} via ${h(batch.via)}</span></div>
 ${batch.source_url ? `<p><a href="${h(batch.source_url)}" rel="noopener">Open the original source</a></p>` : ''}
 ${batch.summary ? `<p>${h(batch.summary)}</p>` : ''}
+<form method="post" action="/batches/${batch.id}/case" class="row noprint card" style="margin:12px 0"><label for="case_id" style="margin:0">Put all ${events.length} events in a case</label>${caseSelect(cases)}<button class="btn ghost">Add them</button></form>
 ${admin && batch.source_id ? `<p class="noprint">${delForm(batch.source_id)}</p>` : ''}
 ${batch.flags.length ? `<div class="card flags"><strong>Check these before approving</strong><ul>${batch.flags.map((f: string) => `<li>${h(f)}</li>`).join('')}</ul></div>` : ''}
 ${batch.status === 'draft' ? `<form method="post" class="row noprint" style="margin:14px 0"><button class="btn" name="decision" value="approve">Approve all</button><button class="btn bad" name="decision" value="reject">Reject</button><span class="hint">Approving makes the records part of the database. You can still edit later.</span></form>` : ''}
