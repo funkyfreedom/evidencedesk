@@ -19,6 +19,7 @@ import m0014 from '../migrations/0014_law.sql';
 import m0015 from '../migrations/0015_jobs.sql';
 import m0016 from '../migrations/0016_job_ref.sql';
 import m0017 from '../migrations/0017_job_progress.sql';
+import m0018 from '../migrations/0018_submissions.sql';
 
 const MIGRATIONS: [string, string][] = [
   ['0001_init', m0001],
@@ -38,6 +39,7 @@ const MIGRATIONS: [string, string][] = [
   ['0015_jobs', m0015],
   ['0016_job_ref', m0016],
   ['0017_job_progress', m0017],
+  ['0018_submissions', m0018],
 ];
 
 let done = false;

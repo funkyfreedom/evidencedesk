@@ -62,6 +62,7 @@ ORPHANS = {
  'search entry for a missing person': "SELECT id FROM search_index WHERE entity='actor' AND id NOT IN (SELECT id FROM actors)",
  'search entry for a missing source': "SELECT id FROM search_index WHERE entity='source' AND id NOT IN (SELECT id FROM sources)",
  'the same person or group twice in the record': "SELECT min(id) FROM actors WHERE status='approved' GROUP BY kind, lower(trim(name)) HAVING count(*)>1",
+ 'submission for a missing case': "SELECT id FROM submissions WHERE case_id NOT IN (SELECT id FROM cases)",
  'source stuck as coding with nothing running': "SELECT id FROM sources WHERE queue_status='coding' AND NOT EXISTS (SELECT 1 FROM jobs WHERE status IN ('queued','running','retrying'))",
 }
 def check(step):
@@ -127,6 +128,20 @@ def main():
     if d1 and d2: post(f'/batches/{d1}', decision='approve'); post(f'/batches/{d2}/items', note='ok', keep_event=[r[0] for r in q("SELECT id FROM events WHERE batch_id=?", d2)], keep_act=[r[0] for r in q("SELECT id FROM acts WHERE batch_id=?", d2)])
     check('two drafts naming the same people, waiting together, then both approved')
     s5 = upload('S5', T(5)); code(s5); post(f'/sources/{s5}/recheck'); post(f'/sources/{s5}/delete'); check('quote check started, then the source deleted')
+    # A draft submission: answers saved, drafted, marked out of date when its source goes, gone with its case
+    post('/cases', title='Submission case'); c9 = q("SELECT id FROM cases ORDER BY rowid DESC LIMIT 1")[0][0]
+    s8 = upload('S8', T(8), c9); code(s8)
+    for fo in ('achpr', 'hrc', 'brief'):
+        post(f'/cases/{c9}/submission', forum=fo, author='Rights Group', state='Ruritania', do='draft')
+    ok = wait(f"SELECT 1 FROM submissions WHERE case_id='{c9}' AND body IS NOT NULL GROUP BY case_id HAVING count(*)=3")
+    for fo in ('achpr', 'hrc', 'brief'):
+        if not curl(B + f'/cases/{c9}/submission.docx?forum={fo}').startswith('PK'): fails.append('submission: no Word file for ' + fo); print('FAIL Word file', fo)
+    if not ok: fails.append('submission: three drafts expected'); print('FAIL submission drafts')
+    check('three draft submissions for one case')
+    post(f'/sources/{s8}/delete')
+    if q(f"SELECT 1 FROM submissions WHERE case_id='{c9}' AND stale=0"): fails.append('submission not marked out of date after its source was deleted'); print('FAIL submission stale')
+    check('the source behind a submission deleted')
+    post(f'/cases/{c9}/delete'); check('a case with submissions deleted')
     # A long source is read in parts at the same time; two parts naming the same incident must end as one event
     long = ''.join(f'INCIDENT: Raid {i % 3}. Colonel X gave the order. ' + 'The witness spoke about the road and the village. ' * 180 + '\n\n' for i in range(6))
     s7 = upload('Long', long); n0 = len(q('SELECT 1 FROM events')); code(s7)

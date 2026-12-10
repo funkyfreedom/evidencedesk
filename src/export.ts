@@ -21,7 +21,7 @@ async function deflate(data: Uint8Array) {
   return { comp: gz.subarray(off, gz.length - 8), crc: dv.getUint32(gz.length - 8, true) };
 }
 
-class Zip {
+export class Zip {
   parts: Uint8Array[] = []; central: Uint8Array[] = []; offset = 0; hashes: string[] = [];
   private stamp() { const d = new Date(); return { t: (d.getUTCHours() << 11) | (d.getUTCMinutes() << 5) | (d.getUTCSeconds() >> 1), d: ((d.getUTCFullYear() - 1980) << 9) | ((d.getUTCMonth() + 1) << 5) | d.getUTCDate() }; }
   async add(name: string, content: Uint8Array | string, listHash = true) {

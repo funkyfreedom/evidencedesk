@@ -28,6 +28,10 @@ const answer = (tool, body, k) => {
     save_legal_analysis: { event_id: 'x', facts_summary: 'Facts.', qualifications: [{ acts: 'arrest', instrument: 'ICCPR', provision: 'Article 9', qualification: 'Arbitrary detention', elements: [{ element: 'deprivation of liberty', status: 'met' }] }], forums: [{ forum: 'Human Rights Committee', verdict: 'possible' }], law_cited: [{ instrument_id: 'iccpr', article: '9', quote: 'Everyone has the right to liberty and security of person', used_for: 'detention' }], gaps: [] },
     suggest_cases: { groups: evs.length ? [{ title: 'Arrests in Town', event_ids: evs, reason: 'same place' }] : [] },
     pick_articles: { refs: ['iccpr:9', 'iccpr:7', 'iccpr:2'] },
+    save_submission: { summary: 'The author complains of arbitrary arrests in Town by Unit Y.', facts: 'On 3 March 2025 soldiers of Unit Y arrested a man in Town.[^1]\n\nA witness said he was beaten.[^2] The order came from the capital.[^3]',
+      admissibility: [{ requirement: 'Local remedies were exhausted', provision: 'African Charter, Article 56(5)', status: /\(not answered\)/.test(body) ? 'not_answered' : 'met', reasoning: 'From the team answers.' }],
+      violations: [{ right: 'Right to liberty', instrument_id: 'achpr', article: '6', law_quote: 'Every individual shall have the right to liberty and to the security of his person', argument: 'The arrest had no legal basis.[^1]' }, { right: 'Fair trial', instrument_id: 'echr', article: '6', law_quote: 'In the determination of his civil rights', argument: 'No judge saw him.' }],
+      remedies: ['A finding that Article 6 was violated'], footnotes: [{ n: 1, quote: 'Colonel X gave the order', source_title: 'S' }, { n: 2, quote: 'They beat him' }, { n: 3, quote: 'A sentence nobody said' }], open_points: ['Check that the State has ratified.'] },
     same_events: { groups: Object.values(byTitle).filter(g => g.length > 1).map(refs => ({ refs })) },
   }[tool] || {};
 };

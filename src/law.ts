@@ -36,6 +36,7 @@ export async function setCaseSelection(env: Env, caseId: string, ids: string[], 
     env.DB.prepare('DELETE FROM case_law WHERE case_id=?').bind(caseId),
     ...keep.map(id => env.DB.prepare('INSERT OR IGNORE INTO case_law (case_id, instrument_id) VALUES (?,?)').bind(caseId, id)),
     env.DB.prepare('UPDATE case_legal_analyses SET stale=1 WHERE case_id=?').bind(caseId),
+    env.DB.prepare('UPDATE submissions SET stale=1 WHERE case_id=?').bind(caseId),
     env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind(who, 'web', 'law_selection', 'case', caseId, keep.map(id => instrument(id)!.short).join(', ') || 'workspace default'),
   ]);
 }

@@ -68,6 +68,7 @@ UNHR, IHL, CRIM, REG, STD = 'UN human rights treaties', 'Humanitarian law', 'Int
 INSTRUMENTS = [
   ins('udhr', 'Universal Declaration of Human Rights', 'Universal Declaration', UNHR, 1948, 'udhr.htm', U + '/instree/b1udhr.htm', 30),
   ins('iccpr', 'International Covenant on Civil and Political Rights', 'ICCPR', UNHR, 1966, 'iccpr.htm', U + '/instree/b3ccpr.htm', 53),
+  ins('iccpr-op1', 'Optional Protocol to the International Covenant on Civil and Political Rights', 'ICCPR Optional Protocol', UNHR, 1966, 'iccpr-op1.htm', U + '/instree/b4ccprp1.htm', 14),
   ins('icescr', 'International Covenant on Economic, Social and Cultural Rights', 'ICESCR', UNHR, 1966, 'icescr.htm', U + '/instree/b2esc.htm', 31),
   ins('cat', 'Convention against Torture and Other Cruel, Inhuman or Degrading Treatment or Punishment', 'Convention against Torture', UNHR, 1984, 'cat.htm', U + '/instree/h2catoc.htm', 33),
   ins('cerd', 'International Convention on the Elimination of All Forms of Racial Discrimination', 'CERD', UNHR, 1965, 'cerd.htm', U + '/instree/d1cerd.htm', 25),

@@ -1,7 +1,8 @@
 import * as D from './db';
 import type { AIEnv as Env } from './ai';
-import { codeSource, reviewCase, writeNarrative, analyseCase, PermanentError, MAX_PDF_MB, aiReady, analyseCaseGroup, writeCaseNarrative, suggestCases, recheckSource } from './ai';
+import { codeSource, reviewCase, writeNarrative, analyseCase, PermanentError, MAX_PDF_MB, aiReady, analyseCaseGroup, writeCaseNarrative, suggestCases, recheckSource, draftSubmission } from './ai';
 import { exportCase } from './export';
+import * as S from './submission';
 import * as L from './law';
 import { handleMcp } from './mcp';
 import { handleApi } from './api';
@@ -10,7 +11,7 @@ import { currentUser, type User } from './auth';
 import { adminPage, adminPost, loadExamples, wipePage } from './admin';
 import { page, h, badge, actLabel, who, quote, checksList, networkSvg, autoNarrative, savedNarrative, faviconSvg, legalSection, findingsTable, chips, safeUrl, setDemo } from './ui';
 
-const VERSION = '0.14.0';
+const VERSION = '0.15.0';
 
 // Security headers on every response
 function secure(res: Response, isPublicAsset = false) {
@@ -79,6 +80,7 @@ export default {
         if (j.job === 'legal') await analyseCase(env, j.id, j.forum, note);
         if (j.job === 'case_legal') await analyseCaseGroup(env, j.id, j.forum, note);
         if (j.job === 'case_narrative') await writeCaseNarrative(env, j.id, note);
+        if (j.job === 'submission') await draftSubmission(env, j.id, j.forum, note);
         if (j.job === 'recheck') await recheckSource(env, j.id, j.who || 'system');
         if (j.job === 'suggest_cases') await suggestCases(env, j.id === 'all' ? 'all' : 'unsorted');
         await jobMark(env, j.jid, 'done');
@@ -160,6 +162,23 @@ export default {
         if (!note) return Response.redirect(new URL('/', req.url).toString(), 303);
         await D.prepareRecode(env, m[1], note, user);
         return enqueue(req, env, { job: 'code', id: m[1] }, '/?msg=recode');
+      }
+      if ((m = p.match(/^\/cases\/([\w]+)\/submission$/)) && req.method === 'GET') return submissionPage(env, m[1], org, url.searchParams.get('forum'), url.searchParams.get('msg'));
+      if ((m = p.match(/^\/cases\/([\w]+)\/submission$/)) && req.method === 'POST') {
+        const form = await req.formData(); const f = S.forum(String(form.get('forum') || ''));
+        if (!f || !(await D.getCase(env, m[1]))) return page('Not found', '<h1>Not found</h1>', '/cases', org);
+        await S.saveAnswers(env, m[1], f, form, user);
+        const back = `/cases/${m[1]}/submission?forum=${f.id}`;
+        if (form.get('do') !== 'draft') return Response.redirect(new URL(`${back}&msg=subsaved`, req.url).toString(), 303);
+        return enqueue(req, env, { job: 'submission', id: m[1], forum: f.id }, `${back}&msg=subdraft`);
+      }
+      if ((m = p.match(/^\/cases\/([\w]+)\/submission\.docx$/)) && req.method === 'GET') {
+        const f = S.forum(url.searchParams.get('forum')); const g: any = f && await D.getCase(env, m[1]); const sub = g && await S.getSubmission(env, m[1], f!.id);
+        if (!sub?.body) return page('Not found', '<h1>No draft yet</h1>', '/cases', org);
+        const blob = await S.submissionDocx(f!, g.case, sub.answers, sub.body, await D.caseFiles(env, m[1]), g.sources, org);
+        await env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind(user, 'web', 'submission_download', 'case', m[1], f!.id).run();
+        const name = `${f!.kind} - ${String(g.case.title).replace(/[^\p{L}\p{N} .-]+/gu, ' ').trim().slice(0, 60)} (draft).docx`;
+        return new Response(blob, { headers: { 'content-type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'content-disposition': `attachment; filename="draft-submission.docx"; filename*=UTF-8''${encodeURIComponent(name)}`, 'cache-control': 'no-store' } });
       }
       if ((m = p.match(/^\/cases\/([\w]+)\/export$/)) && req.method === 'GET') {
         if (u.demo) return refuse('Not in the demo', 'The export is switched off in the public demo. <a href="/">Back to the demo</a>.', 403);
@@ -275,6 +294,8 @@ const MSG: Record<string, string> = {
   suggest: 'The AI is reading your events and working out how they group. Reload in a minute or two.',
   review: 'The AI is checking this case. Refresh in a minute to see the legal review.',
   narrative: 'The AI is writing the narrative. Refresh in a minute or two.',
+  subsaved: 'Your answers are saved.',
+  subdraft: 'The AI is drafting the submission. That takes a few minutes. The bar at the top of the page shows it working, and this page reloads by itself when it is ready.',
   legal: 'The AI is building the legal analysis. A large case takes a few minutes. The bar at the top of the page shows it working, and this page reloads by itself when it is ready.',
   recheck: 'Checking the quotes against the file. For a PDF this takes up to a minute: reload this page to see the result.',
   merged: 'Merged. Every role the other entry had is now here, its name is kept below, and the merge is in the activity log. You can undo it on this page.',
@@ -455,6 +476,33 @@ ${unsorted.length ? `<table><thead><tr><th>Source</th><th>Status</th><th>File it
 </form>`, '/cases', org);
 }
 
+// Draft submission: pick where it goes, answer what the testimonies can't, let the AI draft, download as Word
+async function submissionPage(env: Env, id: string, org: string, forumId?: string | null, msg?: string | null) {
+  const g: any = await D.getCase(env, id);
+  if (!g) return page('Not found', '<h1>Case not found</h1>', '/cases', org);
+  const c = g.case, f = S.forum(forumId);
+  const have = new Map<string, any>((await S.listSubmissions(env, id)).map((r: any) => [r.forum, r]));
+  const head = `${notice(msg)}<p class="hint noprint"><a href="/cases">Cases</a> / <a href="/cases/${c.id}">${h(c.title)}</a> / Draft submission</p><h1>Draft submission</h1>
+<p class="sub">Turn this case into the document you send: the facts with a footnote on every sentence, who did what to whom, the rights violated with the treaty text, and what you ask for. Every draft is for a lawyer to check and finish. It is not legal advice, and nothing is sent anywhere.</p>`;
+  const picker = `<div class="grid noprint">${S.FORUMS.map(x => `<a class="card" style="text-decoration:none;color:inherit;display:block${f?.id === x.id ? ';outline:3px solid var(--accent)' : ''}" href="/cases/${c.id}/submission?forum=${x.id}"><strong>${h(x.name)}</strong><br><span class="hint" style="display:inline">${h(x.kind)}. ${h(x.about)}</span>${have.get(x.id)?.drafted_at ? `<br><span class="badge b-approved">Draft ready</span>` : have.has(x.id) ? `<br><span class="badge b-draft">Answers saved</span>` : ''}</a>`).join('')}</div>`;
+  if (!f) return page('Draft submission', `${head}<h2>Where will it go?</h2>${picker}`, '/cases', org);
+  const sub = await S.getSubmission(env, id, f.id);
+  const a: Record<string, string> = sub?.answers || {};
+  const files = sub?.body ? await D.caseFiles(env, id) : [];
+  const nEvents = g.events.filter((e: any) => e.status === 'approved').length;
+  const lawMissing = f.law.filter(x => !L.instrument(x));
+  const form = `<form method="post" action="/cases/${c.id}/submission" class="card noprint"><input type="hidden" name="forum" value="${f.id}">
+<h2 style="margin-top:0">A few facts the testimonies don't contain</h2>
+<p class="hint">Answer what you know and leave the rest empty. An empty answer becomes an open point in the draft. The AI never fills it in.</p>
+${f.questions.map(q => `<label for="q-${q.key}"><strong>${h(q.label)}</strong></label>${q.help ? `<span class="hint">${h(q.help)}</span>` : ''}${q.short ? `<input id="q-${q.key}" name="${q.key}" value="${h(a[q.key] || '')}">` : `<textarea id="q-${q.key}" name="${q.key}" rows="3">${h(a[q.key] || '')}</textarea>`}`).join('')}
+<p style="margin-top:14px"><button class="btn" name="do" value="draft"${nEvents ? '' : ' disabled'}>${sub?.body ? 'Save answers and draft again' : 'Save answers and draft it'}</button> <button class="btn secondary" name="do" value="save">Save answers only</button></p>
+${nEvents ? '' : '<p class="hint">This case has no approved events yet. Review its drafts first.</p>'}${lawMissing.length ? `<p class="hint">Not in this workspace's law library: ${h(lawMissing.join(', '))}.</p>` : ''}</form>`;
+  const draft = sub?.body ? `<h2 id="draft">The draft</h2>${sub.stale ? '<div class="warnbox"><strong>Out of date.</strong> The case or its law selection changed after this was drafted. Draft it again before using it.</div>' : ''}
+<p class="noprint"><a class="btn" href="/cases/${c.id}/submission.docx?forum=${f.id}">Download as Word</a> <a class="btn secondary" href="javascript:print()">Print</a> <span class="hint" style="display:inline">Drafted ${h(sub.drafted_at)} UTC${sub.via ? ' by ' + h(String(sub.via).replace(/^ai:/, '')) : ''}.</span></p>
+${S.submissionHtml(f, c, a, sub.body, files, g.sources)}` : '';
+  return page(`${f.kind}: ${c.title}`, `${head}${picker}<h2>${h(f.doc)}</h2>${form}${draft}`, '/cases', org);
+}
+
 async function caseGroupPage(env: Env, id: string, org: string, admin = false, msg?: string | null) {
   const g = await D.getCase(env, id);
   if (!g) return page('Not found', '<h1>Case not found</h1>', '/cases', org);
@@ -474,8 +522,8 @@ async function caseGroupPage(env: Env, id: string, org: string, admin = false, m
 <h1>${h(c.title)}</h1>
 ${c.description || c.country || c.period ? `<p class="sub">${h([c.description, c.country, c.period].filter(Boolean).join(' · '))}</p>` : ''}
 <div class="grid"><div class="stat"><b>${events.length}</b><span>Events</span></div><div class="stat"><b>${nActs}</b><span>Acts</span></div><div class="stat"><b>${people.length}</b><span>People and groups</span></div><div class="stat"><b>${sources.length}</b><span>Sources</span></div></div>
-<nav class="casetabs noprint" aria-label="This case">${tabs.map(([k, l]) => `<a href="#${k}">${l}</a>`).join('')}<a href="javascript:print()">Print</a><a href="/cases/${c.id}/export">Export (ZIP)</a></nav>
-<p class="hint noprint">The export is one ZIP with the approved record, the original sources and their fingerprints, and the activity log for this case, ready to hand to a lawyer.</p>
+<nav class="casetabs noprint" aria-label="This case">${tabs.map(([k, l]) => `<a href="#${k}">${l}</a>`).join('')}<a href="javascript:print()">Print</a><a href="/cases/${c.id}/submission">Draft submission</a><a href="/cases/${c.id}/export">Export (ZIP)</a></nav>
+<p class="hint noprint"><strong>Draft submission</strong> turns this case into a document for the African Commission, the UN Human Rights Committee or your lawyer, as a Word file. The export is one ZIP with the approved record, the original sources and their fingerprints, and the activity log for this case, ready to hand to a lawyer.</p>
 
 <h2 id="sources">Sources</h2>
 <p class="row noprint"><a class="btn" href="/upload?case=${c.id}">Hand in sources for this case</a><span class="hint">Several at once is fine. The AI adds new accounts to the events already here, so 5 testimonies about one massacre stay one event.</span></p>
@@ -702,6 +750,7 @@ function helpPage(org: string, twoPerson: boolean) {
 <li><strong>Code it.</strong> Press "Code now" and the AI proposes events, acts and people, with the exact quotes. The bar at the top of every page shows how far it is. A long report is read in several parts at the same time, which is faster; its draft then says so and asks you to check that nothing is listed twice.</li>
 <li><strong>Review.</strong> Open the draft under "Waiting for review". Untick what the source doesn't support and approve the rest. Nothing counts until this step.${twoPerson ? ' Here a second person approves: you can\'t approve a source you handed in yourself.' : ''}</li>
 <li><strong>Read the case:</strong> map, timeline, narrative, what's missing and the legal analysis. Under Law, tick the treaties your work rests on: the analysis quotes only those.</li>
+<li><strong>Draft the submission:</strong> on the case, open "Draft submission", choose where it goes (the African Commission, the UN Human Rights Committee, or a general brief for your lawyer) and answer a few questions the testimonies can't answer, such as what was tried inside the country. The AI drafts the document with a footnote on every fact and the treaty text quoted from the law library. What you left empty is listed as an open point. Download it as a Word file for your lawyer: it is a draft, never legal advice.</li>
 <li><strong>Export</strong> the case as a ZIP for a lawyer, with the originals, fingerprints and the activity log.</li></ol></div>
 <div class="card"><h2 style="margin-top:0">Correcting things</h2><ul>
 <li><strong>A fact is wrong because the source is thin:</strong> hand in more evidence. Facts can't be typed in or edited.</li>

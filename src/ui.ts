@@ -124,7 +124,7 @@ window.addEventListener('pageshow', function () { document.querySelectorAll('.bt
 /* Status bar: what the AI is doing in the background, when it finishes and when it fails. */
 (function () {
   var bar = document.getElementById('jobs'); if (!bar) return;
-  var NAMES = { code: 'Reading and coding a source', review: 'Checking what is missing', narrative: 'Writing the narrative', legal: 'Legal analysis of an event', case_legal: 'Legal analysis of the case', case_narrative: 'Writing the case narrative', recheck: 'Checking the quotes against the file', suggest_cases: 'Grouping events into cases' };
+  var NAMES = { code: 'Reading and coding a source', review: 'Checking what is missing', narrative: 'Writing the narrative', legal: 'Legal analysis of an event', case_legal: 'Legal analysis of the case', submission: 'Drafting the submission', case_narrative: 'Writing the case narrative', recheck: 'Checking the quotes against the file', suggest_cases: 'Grouping events into cases' };
   var seen = {}, finished = [];
   function row(cls, text, link, linkText) { var d = document.createElement('div'); if (cls === 'sp') { var s = document.createElement('span'); s.className = 'sp'; d.appendChild(s); } else d.className = cls; var t = document.createElement('span'); t.textContent = text; d.appendChild(t); if (link) { var a = document.createElement('a'); a.href = link; a.textContent = linkText; d.appendChild(a); } return d; }
   function mins(s) { return s < 60 ? 'just started' : Math.floor(s / 60) + ' min'; }

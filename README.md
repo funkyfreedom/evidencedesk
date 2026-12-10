@@ -10,6 +10,7 @@ Website: [evidencedesk.org](https://evidencedesk.org) · [Try the demo](https://
 2. **Check.** Automatic checks flag what is missing (no named perpetrator, a single source, no medical evidence, vague dates). The AI adds a legal reading: the qualification of each act with its elements, who may be responsible, the forums where the case could go and their admissibility tests, precedents from your own database, the questions to go back with, and guidance for the next testimonies.
 3. **Trust it.** Every source gets a SHA-256 fingerprint at hand-in. Every quote shows whether it matches the source word for word, PDFs included. Duplicate people can be merged with a logged reason. An optional two-person rule keeps the person who handed a source in from approving it. A case exports as one ZIP with the originals, fingerprints and activity log.
 4. **See.** Each case has a footnoted narrative, a timeline and a who-did-what-to-whom map. It all prints to PDF.
+5. **Draft the submission.** For a case, the AI drafts a communication to the African Commission, an individual communication to the UN Human Rights Committee, or a general brief for a lawyer: facts with a footnote on every sentence, admissibility, violations with the treaty text, remedies and the list of evidence. It asks a few questions the testimonies can't answer (what was tried inside the country, consent) and lists what is still open. Download it as a Word file. A lawyer checks and finishes it.
 
 It also stores decisions of courts and treaty bodies (for example African Commission communications) as precedents, with their findings article by article.
 
@@ -39,4 +40,4 @@ Free and open source under the [MIT licence](LICENSE).
 
 ## Status
 
-Concept stage (version 0.7). The coding, legal analysis and narratives are drafts for a person to check, and the legal analysis is never legal advice.
+Concept stage, in beta. The coding, legal analysis, narratives and draft submissions are drafts for a person to check, and the legal analysis is never legal advice.

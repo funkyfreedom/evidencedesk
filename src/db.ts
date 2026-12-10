@@ -500,6 +500,7 @@ export async function deleteCase(env: Env, caseId: string, who: string) {
     env.DB.prepare('DELETE FROM case_events WHERE case_id=?').bind(caseId),
     env.DB.prepare('DELETE FROM case_law WHERE case_id=?').bind(caseId),
     env.DB.prepare('DELETE FROM case_legal_analyses WHERE case_id=?').bind(caseId),
+    env.DB.prepare('DELETE FROM submissions WHERE case_id=?').bind(caseId),
     env.DB.prepare('DELETE FROM case_narratives WHERE case_id=?').bind(caseId),
     env.DB.prepare('UPDATE sources SET case_id=NULL WHERE case_id=?').bind(caseId),
     env.DB.prepare('DELETE FROM cases WHERE id=?').bind(caseId),
@@ -542,6 +543,7 @@ const STALE_FOR_ACTOR = (env: Env, actorId: string) => {
     env.DB.prepare(`UPDATE legal_analyses SET stale=1 WHERE event_id IN ${ev}`).bind(actorId),
     env.DB.prepare(`UPDATE case_narratives SET stale=1 WHERE case_id IN (SELECT case_id FROM case_events WHERE event_id IN ${ev})`).bind(actorId),
     env.DB.prepare(`UPDATE case_legal_analyses SET stale=1 WHERE case_id IN (SELECT case_id FROM case_events WHERE event_id IN ${ev})`).bind(actorId),
+    env.DB.prepare(`UPDATE submissions SET stale=1 WHERE case_id IN (SELECT case_id FROM case_events WHERE event_id IN ${ev})`).bind(actorId),
   ];
 };
 const aliasList = (a: any): string[] => { try { const v = JSON.parse(a?.aliases || '[]'); return Array.isArray(v) ? v.map(String) : []; } catch { return []; } };
@@ -750,6 +752,7 @@ export async function deleteSource(env: Env, sourceId: string, who: string) {
     db.prepare(`UPDATE case_reviews SET stale=1 WHERE event_id IN ${T}`).bind(...touched),
     db.prepare(`UPDATE case_narratives SET stale=1 WHERE case_id IN (SELECT case_id FROM case_events WHERE event_id IN ${T})`).bind(...touched),
     db.prepare(`UPDATE case_legal_analyses SET stale=1 WHERE case_id IN (SELECT case_id FROM case_events WHERE event_id IN ${T})`).bind(...touched),
+    db.prepare(`UPDATE submissions SET stale=1 WHERE case_id IN (SELECT case_id FROM case_events WHERE event_id IN ${T})`).bind(...touched),
     q(`DELETE FROM search_index WHERE (entity='event' AND id IN ${EV}) OR (entity='source' AND id=?1)`),
     q(`DELETE FROM case_events WHERE event_id IN ${EV}`),
     q(`DELETE FROM evidence WHERE source_id=?1 OR batch_id IN ${B} OR (target_type='act' AND target_id IN ${ACT}) OR (target_type='event' AND target_id IN ${EV}) OR (target_type='participation' AND target_id IN (SELECT id FROM participations WHERE batch_id IN ${B} OR act_id IN ${ACT}))`),
@@ -868,6 +871,7 @@ export async function withdraw(env: Env, kind: 'event' | 'act', id: string, note
     env.DB.prepare('UPDATE case_reviews SET stale=1 WHERE event_id=?').bind(eventId),
     env.DB.prepare('UPDATE case_narratives SET stale=1 WHERE case_id IN (SELECT case_id FROM case_events WHERE event_id=?)').bind(eventId),
     env.DB.prepare('UPDATE case_legal_analyses SET stale=1 WHERE case_id IN (SELECT case_id FROM case_events WHERE event_id=?)').bind(eventId),
+    env.DB.prepare('UPDATE submissions SET stale=1 WHERE case_id IN (SELECT case_id FROM case_events WHERE event_id=?)').bind(eventId),
     env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind(who, 'web', 'withdraw', kind, id, note || null),
   ]);
   return { event_id: eventId };

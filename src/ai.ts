@@ -2,9 +2,11 @@ import * as D from './db';
 import type { Env } from './db';
 import { TOOLS } from './mcp';
 import * as L from './law';
+import * as S from './submission';
 
 // Tools only the app itself uses (never offered to outside software)
 const LOCAL_TOOLS = [{ name: 'pick_articles', description: 'Choose the treaty articles needed to analyse the facts.', inputSchema: { type: 'object', required: ['refs'], properties: { refs: { type: 'array', items: { type: 'string', description: 'A ref exactly as listed, e.g. iccpr:7' } } } } },
+  S.SUBMISSION_TOOL,
   { name: 'same_events', description: 'Say which listed entries describe the same incident.', inputSchema: { type: 'object', required: ['groups'], properties: { groups: { type: 'array', description: 'One entry per incident that appears more than once. Leave out incidents listed only once.', items: { type: 'object', required: ['refs'], properties: { refs: { type: 'array', items: { type: 'string', description: 'A ref exactly as listed' } } } } } } } }];
 import { CODING_RULES } from './prompts/coding_rules';
 import { REVIEW_RULES } from './prompts/review_rules';
@@ -618,4 +620,29 @@ export async function suggestCases(env: AIEnv, scope: 'unsorted' | 'all') {
   const arr = (x: any) => Array.isArray(x) ? x : [];
   input.groups = arr(input.groups).map((g: any) => ({ ...g, case_id: caseIds.has(g.case_id) ? g.case_id : undefined, event_ids: arr(g.event_ids).filter((id: string) => known.has(id)) })).filter((g: any) => g.event_ids.length);
   return D.saveCaseSuggestion(env, scope, input, 'case-grouper', `ai:${aiConfig(env).label}`);
+}
+
+// 6. Draft submission: the document for a commission, a committee or a lawyer, from the approved record and the team's answers
+export async function draftSubmission(env: AIEnv, caseId: string, forumId: string, note?: Note) {
+  const f = S.forum(forumId);
+  if (!f) throw new PermanentError('Unknown kind of submission.');
+  const g: any = await D.getCase(env, caseId);
+  if (!g) throw new PermanentError('Case not found');
+  const files = await D.caseFiles(env, caseId);
+  if (!files.length) throw new PermanentError('This case has no approved events yet. Review its drafts first.');
+  const sub = await S.getSubmission(env, caseId, f.id);
+  if (!sub) throw new PermanentError('Answer the questions for this submission first.');
+  let payload = JSON.stringify(files);
+  if (payload.length > 350000) payload = JSON.stringify(files, (k, v) => (k === 'quote' && typeof v === 'string' && v.length > 240) ? v.slice(0, 240) + '…' : v);
+  // The law: what this forum rests on, plus what the team selected for the case
+  const lawIds = new Set<string>([...(await L.caseSelection(env, caseId)).ids, ...f.law.filter(id => L.instrument(id))]);
+  const rules = f.rules.map(r => { const [id, n] = r.split(':'); const i = L.instrument(id); const a = i?.articles.find(x => x.n === n); return a ? `${i!.short}, ${i!.unit} ${a.n}${a.heading ? ' (' + a.heading + ')' : ''}:\n${a.text}` : ''; }).filter(Boolean).join('\n\n');
+  const law = await lawBlock(env, lawIds, files.map((x: any) => `${x.event.title}. ${x.event.summary || ''} ${x.acts.map((a: any) => `${a.act_type}: ${a.description || ''}`).join('; ')}`).join('\n'));
+  const legal: any = await D.latestCaseLegalAnalysis(env, caseId);
+  const qa = f.questions.map(q => `Q: ${q.label}\nA: ${sub.answers[q.key] ? sub.answers[q.key] : '(not answered)'}`).join('\n\n');
+  note?.('The AI is reading the case.');
+  const { input } = await callAI(env, S.SUBMISSION_RULES, [{ type: 'text', text: `WHAT TO DRAFT: ${f.doc}.\n${f.brief}\n\nTHE CASE: "${g.case.title}"${g.case.description ? ` (${g.case.description})` : ''}, ${files.length} approved event(s). Their case files:\n${payload}\n\nTHE TEAM'S ANSWERS (statements by the team, not evidence):\n${qa}${rules ? `\n\nTHE ADMISSIBILITY RULES OF THIS FORUM, from the law library:\n${rules}` : ''}${law}${legal && !legal.stale ? `\n\nTHE CASE'S LEGAL ANALYSIS (a draft made earlier from the same record; use it as a guide, keep only what fits this forum):\n${JSON.stringify({ facts_summary: legal.analysis?.facts_summary, qualifications: legal.analysis?.qualifications, gaps: legal.analysis?.gaps }).slice(0, 40000)}` : ''}\n\nDraft it now with one save_submission call.` }], 'save_submission', 24000, wordsSoFar(note));
+  S.checkSubmission(input, files, f, lawIds);
+  await S.saveDraft(env, caseId, f.id, input, `ai:${aiConfig(env).label}`);
+  return { case_id: caseId, forum: f.id };
 }

@@ -8,6 +8,7 @@ UA='Mozilla/5.0 (X11; Linux x86_64) EvidenceDesk-law-library (+https://evidenced
 U=https://hrlibrary.umn.edu
 get() { curl -sSL --max-time 90 -A "$UA" -o "$1" -w "$1 %{http_code} %{size_download}\n" "$2"; sleep 1; }
 get udhr.htm $U/instree/b1udhr.htm
+get iccpr-op1.htm $U/instree/b4ccprp1.htm
 get icescr.htm $U/instree/b2esc.htm
 get iccpr.htm $U/instree/b3ccpr.htm
 get cerd.htm $U/instree/d1cerd.htm

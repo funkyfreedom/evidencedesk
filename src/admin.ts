@@ -81,7 +81,7 @@ ${log.length ? `<div style="overflow-x:auto"><table><thead><tr><th>When</th><th>
 
 // The kill switch: deletes every record and every file in one go.
 const WIPE_PHRASE = 'DELETE EVERYTHING';
-const DATA_TABLES = ['jobs', 'case_law', 'case_suggestions', 'case_narratives', 'case_legal_analyses', 'case_events', 'cases', 'search_index', 'evidence', 'participations', 'responses', 'case_reviews', 'narratives', 'legal_analyses',
+const DATA_TABLES = ['jobs', 'submissions', 'case_law', 'case_suggestions', 'case_narratives', 'case_legal_analyses', 'case_events', 'cases', 'search_index', 'evidence', 'participations', 'responses', 'case_reviews', 'narratives', 'legal_analyses',
   'decision_findings', 'decisions', 'acts', 'events', 'actors', 'places', 'batches', 'sources', 'audit'];
 
 export async function wipePage(env: Env, org: string, error = '') {
