@@ -11,7 +11,7 @@ const MAX_TOTAL = 60 * 1048576;  // all originals together: the worker has limit
 
 // The platform's own gzip gives both the compressed bytes and the CRC-32 a ZIP needs.
 async function deflate(data: Uint8Array) {
-  const gz = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+  const gz = new Uint8Array(await new Response(new Blob([data as any]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
   const dv = new DataView(gz.buffer, gz.byteOffset, gz.byteLength);
   let off = 10; const flg = gz[3];
   if (flg & 4) off += 2 + dv.getUint16(off, true);
@@ -42,7 +42,7 @@ export class Zip {
     const size = this.central.reduce((n, c) => n + c.length, 0);
     const E = new Uint8Array(22), v = new DataView(E.buffer);
     v.setUint32(0, 0x06054b50, true); v.setUint16(8, this.central.length, true); v.setUint16(10, this.central.length, true); v.setUint32(12, size, true); v.setUint32(16, this.offset, true);
-    return new Blob([...this.parts, ...this.central, E], { type: 'application/zip' });
+    return new Blob([...this.parts, ...this.central, E] as any[], { type: 'application/zip' });
   }
 }
 

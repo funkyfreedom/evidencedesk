@@ -6,6 +6,7 @@ Evidence Desk is in beta, at concept stage. Each release below is a named snapsh
 
 - **Two AIs and a switch.** Set up a second AI for sensitive material, with its own key (`SECURE_AI_*`). A button next to the kill switch shows which one is in use. An administrator switches under Admin, AI. With two set up, the secure AI is used until someone chooses otherwise. `AI_LOCK=secure` removes the switch and the main AI for good. Every switch is in the activity log.
 - Long words in tables now wrap on phones.
+- **Ready to be ported.** The code now talks to its host through four small contracts (database, files, jobs, sign-in), and only two files know about Cloudflare. Nothing changes for people using it. See `PORTING.md`. A run-it-yourself edition is planned and does not exist yet.
 
 ## 0.15 beta (10 December 2026)
 

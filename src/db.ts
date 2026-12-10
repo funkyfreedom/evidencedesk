@@ -1,6 +1,5 @@
-export interface Env {
-  DB: D1Database;
-  FILES: R2Bucket;
+import type { Host, Statement } from './platform';
+export interface Env extends Host {
   ORG_NAME?: string;
   DEV_USER?: string;
   DEV_MODE?: string;
@@ -43,7 +42,7 @@ export async function recheckQuotes(env: Env, sourceId: string, who: string) {
   if (!text) return { checked: 0, found: 0, missing: 0 };
   const check = quoteChecker(text, pdf);
   const rows = (await env.DB.prepare('SELECT id, quote FROM evidence WHERE source_id=?').bind(sourceId).all<any>()).results;
-  let found = 0, missing = 0; const st: D1PreparedStatement[] = [];
+  let found = 0, missing = 0; const st: Statement[] = [];
   for (const r of rows) { const v = check(r.quote); if (v === 1) found++; else if (v === 0) missing++; st.push(env.DB.prepare('UPDATE evidence SET verified=? WHERE id=?').bind(v, r.id)); }
   st.push(env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind(who, 'web', 'recheck_quotes', 'source', sourceId, `${rows.length} quotes: ${found} match the source, ${missing} not found`));
   for (let i = 0; i < st.length; i += 50) await env.DB.batch(st.slice(i, i + 50));
@@ -109,7 +108,7 @@ interface Ev { quote: string; locator?: string; evidence_kind?: string }
 
 export async function ingestBatch(env: Env, input: IngestInput, who: string, via: string) {
   const db = env.DB;
-  const stmts: D1PreparedStatement[] = [];
+  const stmts: Statement[] = [];
   const warnings: string[] = [];
   const batchId = newId('bat');
   const vocab = await getVocab(env) as any[];
@@ -650,7 +649,7 @@ export interface DecisionInput {
 
 export function decisionStatements(env: Env, d: DecisionInput, sourceId: string, batchId: string) {
   const db = env.DB, id = newId('dec');
-  const st: D1PreparedStatement[] = [
+  const st: Statement[] = [
     db.prepare('INSERT INTO decisions (id,source_id,body,reference,title,complainant,respondent,decision_date,stage,outcome,summary,remedies,batch_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
       .bind(id, sourceId, d.body, d.reference ?? null, d.title, d.complainant ?? null, d.respondent ?? null, d.decision_date ?? null, d.stage ?? null, d.outcome ?? null, d.summary ?? null, JSON.stringify(d.remedies || []), batchId),
     db.prepare('INSERT INTO search_index (entity,id,title,body) VALUES (?,?,?,?)').bind('decision', id, `${d.reference || ''} ${d.title}`, [d.body, d.respondent, d.summary, ...(d.findings || []).map(f => `${f.instrument} ${f.provision} ${f.topic || ''}`)].filter(Boolean).join(' ')),
@@ -834,7 +833,7 @@ export async function decideBatchItems(env: Env, batchId: string, keepEvents: st
   if (await ownHandIn(env, batchId, who)) throw new Error(TWO_PERSON);
   const b: any = await getBatch(env, batchId);
   if (!b || b.batch.status !== 'draft') return null;
-  const stmts: D1PreparedStatement[] = [];
+  const stmts: Statement[] = [];
   let dropped = 0;
   for (const cf of b.events) {
     const e = cf.event, ownEvent = e.batch_id === batchId;

@@ -24,7 +24,6 @@ export interface AIEnv extends Env {
   SECURE_AI_PROVIDER?: string; SECURE_AI_API_KEY?: string; SECURE_AI_MODEL?: string; SECURE_AI_BASE_URL?: string;
   AI_LOCK?: string;      // 'secure': only the secure AI is ever used, and the switch is off
   AI_MODE_NOW?: AIMode;  // set per request by withAI, never by hand
-  JOBS?: Queue<any>;
 }
 
 const PRESETS: Record<string, { url: string; style: 'anthropic' | 'openai'; model?: string }> = {
@@ -245,7 +244,7 @@ export async function docxText(zip: Uint8Array): Promise<string> {
     const start = local + 30 + dv.getUint16(local + 26, true) + dv.getUint16(local + 28, true);
     const data = zip.subarray(start, start + csize);
     const xml = method === 0 ? new TextDecoder().decode(data)
-      : await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+      : await new Response(new Blob([data as any]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
     return xml.replace(/<w:tab\/>/g, '\t').replace(/<w:br[^>]*\/>/g, '\n').replace(/<\/w:p>/g, '\n\n')
       .replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&')
       .replace(/\n{3,}/g, '\n\n').trim();

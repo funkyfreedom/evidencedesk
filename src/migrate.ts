@@ -2,6 +2,7 @@
 // Every SQL file in /migrations is bundled with the code. On the first request after
 // a deploy, any migration not yet recorded in _schema is applied in one atomic batch.
 // This is what lets an installation update itself without anyone running commands.
+import type { Database } from './platform';
 import m0001 from '../migrations/0001_init.sql';
 import m0002 from '../migrations/0002_queue_narratives.sql';
 import m0003 from '../migrations/0003_api_keys.sql';
@@ -50,7 +51,7 @@ const statements = (sql: string) =>
   sql.split('\n').filter(l => !l.trim().startsWith('--')).map(l => l.replace(/\s+--[^'"]*$/, '')).join('\n')
     .split(/;\s*(?:\n|$)/).map(s => s.trim()).filter(Boolean);
 
-export async function ensureMigrated(db: D1Database) {
+export async function ensureMigrated(db: Database) {
   if (done) return;
   await db.prepare('CREATE TABLE IF NOT EXISTS _schema (version TEXT PRIMARY KEY, applied_at TEXT DEFAULT (datetime(\'now\')))').run();
   const { results } = await db.prepare('SELECT version FROM _schema').all<{ version: string }>();

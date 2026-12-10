@@ -4,7 +4,7 @@
 // dashboard, so updates to this file never overwrite them.
 {
   "name": "evidencedesk",
-  "main": "src/index.ts",
+  "main": "src/cloudflare.ts",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat"],
 

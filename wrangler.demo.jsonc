@@ -3,7 +3,7 @@
 // with its own empty database and file storage. Deploy: npx wrangler deploy -c wrangler.demo.jsonc
 {
   "name": "evidencedesk-demo",
-  "main": "src/index.ts",
+  "main": "src/cloudflare.ts",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": false,

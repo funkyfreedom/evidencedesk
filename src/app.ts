@@ -64,36 +64,34 @@ const jobMark = (env: Env, jid: string | undefined, status: string, error?: stri
   ? env.DB.prepare(`UPDATE jobs SET status=?1, error=?2, started_at=coalesce(started_at, datetime('now')), finished_at=CASE WHEN ?1 IN ('done','failed') THEN datetime('now') END WHERE id=?3`).bind(status, error ? String(error).slice(0, 500) : null, jid).run().catch(() => {})
   : Promise.resolve();
 
-export default {
-  // Background jobs: the AI can take minutes on long reports, so it runs here, with retries.
-  async queue(batch: MessageBatch<any>, base: Env) {
+export const app = {
+  // One background job: the AI can take minutes on long reports, so the host runs it outside the request.
+  // Returns 'done' when the job is finished or not worth repeating, 'retry' when the host should try again.
+  async job(base: Env, j: any, attempts = 1): Promise<'done' | 'retry'> {
     await ensureMigrated(base.DB);
-    for (const msg of batch.messages) {
-      const j = msg.body;
-      // The AI in use is read when the job starts, so a job waiting in line follows a switch made since.
-      const env = await withAI(base);
-      try {
-        if (j.job === 'code' && j.jid) await codingTurn(env, j); else await jobMark(env, j.jid, 'running');
-        // What the AI is doing right now, shown in the status bar
-        const note = j.jid ? (text: string) => { env.DB.prepare("UPDATE jobs SET progress=? WHERE id=? AND status='running'").bind(String(text).slice(0, 200), j.jid).run().catch(() => {}); } : undefined;
-        if (j.job === 'code') await codeSource(env, j.id, note);
-        if (j.job === 'review') await reviewCase(env, j.id, j.forum, note);
-        if (j.job === 'narrative') await writeNarrative(env, j.id, note);
-        if (j.job === 'legal') await analyseCase(env, j.id, j.forum, note);
-        if (j.job === 'case_legal') await analyseCaseGroup(env, j.id, j.forum, note);
-        if (j.job === 'case_narrative') await writeCaseNarrative(env, j.id, note);
-        if (j.job === 'submission') await draftSubmission(env, j.id, j.forum, note);
-        if (j.job === 'recheck') await recheckSource(env, j.id, j.who || 'system');
-        if (j.job === 'suggest_cases') await suggestCases(env, j.id === 'all' ? 'all' : 'unsorted');
-        await jobMark(env, j.jid, 'done');
-        msg.ack();
-      } catch (e: any) {
-        console.error(`Job ${j.job} ${j.id} failed: ${e?.message}`);
-        // Retrying a rejected request or a bad file only repeats the error, so drop it.
-        const last = e instanceof PermanentError || (msg.attempts || 1) >= 3;
-        await jobMark(env, j.jid, last ? 'failed' : 'retrying', e?.message || 'It stopped without saying why.');
-        if (e instanceof PermanentError) msg.ack(); else msg.retry({ delaySeconds: 30 });
-      }
+    // The AI in use is read when the job starts, so a job waiting in line follows a switch made since.
+    const env = await withAI(base);
+    try {
+      if (j.job === 'code' && j.jid) await codingTurn(env, j); else await jobMark(env, j.jid, 'running');
+      // What the AI is doing right now, shown in the status bar
+      const note = j.jid ? (text: string) => { env.DB.prepare("UPDATE jobs SET progress=? WHERE id=? AND status='running'").bind(String(text).slice(0, 200), j.jid).run().catch(() => {}); } : undefined;
+      if (j.job === 'code') await codeSource(env, j.id, note);
+      if (j.job === 'review') await reviewCase(env, j.id, j.forum, note);
+      if (j.job === 'narrative') await writeNarrative(env, j.id, note);
+      if (j.job === 'legal') await analyseCase(env, j.id, j.forum, note);
+      if (j.job === 'case_legal') await analyseCaseGroup(env, j.id, j.forum, note);
+      if (j.job === 'case_narrative') await writeCaseNarrative(env, j.id, note);
+      if (j.job === 'submission') await draftSubmission(env, j.id, j.forum, note);
+      if (j.job === 'recheck') await recheckSource(env, j.id, j.who || 'system');
+      if (j.job === 'suggest_cases') await suggestCases(env, j.id === 'all' ? 'all' : 'unsorted');
+      await jobMark(env, j.jid, 'done');
+      return 'done';
+    } catch (e: any) {
+      console.error(`Job ${j.job} ${j.id} failed: ${e?.message}`);
+      // Retrying a rejected request or a bad file only repeats the error, so drop it.
+      const last = e instanceof PermanentError || attempts >= 3;
+      await jobMark(env, j.jid, last ? 'failed' : 'retrying', e?.message || 'It stopped without saying why.');
+      return e instanceof PermanentError ? 'done' : 'retry';
     }
   },
   async fetch(req: Request, base: Env): Promise<Response> {

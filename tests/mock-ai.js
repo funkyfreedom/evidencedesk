@@ -7,6 +7,8 @@ const http = require('http'); const delay = Number(process.argv[2] || 300); let 
 const answer = (tool, body, k) => {
   const evs = [...new Set(body.match(/evt_[a-z0-9]{10}/g) || [])];
   const part = (body.match(/SOURCE TEXT, PART (\d+) OF/) || [])[1];
+  // Odd-numbered witness statements name a second commander, so the merge steps always have two people to merge
+  const odd = Number((body.match(/Witness statement (\d+)/) || [])[1] || k) % 2;
   // In a source read in parts, every part reports the incident named in its text ("INCIDENT: xyz")
   const inc = part ? [...new Set(body.split('KNOWN ACTORS')[0].match(/INCIDENT: [\w ]+?(?=[.\\])/g) || [])].map(x => x.slice(10)) : [];
   const refs = [...body.matchAll(/\\"ref\\":\\"(p\d+_[\w]+)\\",\\"part\\":(\d+),\\"title\\":\\"([^\\]+)\\"/g)].map(m => ({ ref: m[1], title: m[3] }));
@@ -18,7 +20,7 @@ const answer = (tool, body, k) => {
       events: inc.map((t, i) => ({ ref: 'e' + i, title: t, date_text: '3 March 2025', date_start: '2025-03-03', date_precision: 'day', place_ref: 'p', summary: 'What happened: ' + t })),
       acts: inc.map((t, i) => ({ ref: 'a' + i, event_ref: 'e' + i, act_type: 'arbitrary_arrest', confidence: 'credible', description: 'Arrest in ' + t, participants: [{ actor_ref: 'v', role: 'victim' }, { actor_ref: 'u', role: 'perpetrator' }, { actor_ref: 'c', role: 'commander' }], evidence: [{ quote: 'Colonel X gave the order', evidence_kind: 'eyewitness' }] })), flags: ['Flag from part ' + part] }
     : { source: { title: 'x' }, summary: 'Arrest ' + k,
-      actors: [{ ref: 'v', kind: 'person', name: 'Victim ' + k }, { ref: 'c', kind: 'person', name: 'Colonel X' }, { ref: 'u', kind: 'state_force', name: 'Unit Y' }, ...(k % 2 ? [{ ref: 'd', kind: 'person', name: 'Commander Xavier' }] : [])],
+      actors: [{ ref: 'v', kind: 'person', name: 'Victim ' + k }, { ref: 'c', kind: 'person', name: 'Colonel X' }, { ref: 'u', kind: 'state_force', name: 'Unit Y' }, ...(odd ? [{ ref: 'd', kind: 'person', name: 'Commander Xavier' }] : [])],
       places: [{ ref: 'p', name: 'Town' }],
       events: [{ ref: 'e', title: 'Arrest number ' + k, date_text: '3 March 2025', date_start: '2025-03-03', date_precision: 'day', place_ref: 'p', summary: 'An arrest.' }],
       acts: [{ ref: 'a1', event_ref: 'e', act_type: 'arbitrary_arrest', confidence: 'credible', description: 'Arrest', participants: [{ actor_ref: 'v', role: 'victim' }, { actor_ref: 'u', role: 'perpetrator' }, { actor_ref: k % 2 ? 'd' : 'c', role: 'commander' }], evidence: [{ quote: 'Colonel X gave the order', evidence_kind: 'eyewitness' }] },
