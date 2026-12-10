@@ -39,9 +39,14 @@ export interface JobQueue { send(job: any): Promise<unknown> }
 // --- Sign-in: the email of the person behind a request, or null to refuse it ---
 export type SignIn = (req: Request, env: any) => Promise<string | null>;
 
+// --- Pre-check (optional): how likely it is, from 0 to 1, that a text tries to give orders to an AI ---
+// Null when the check could not run. The question it answers is PRECHECK_QUESTION in precheck.ts.
+export type Scan = (text: string) => Promise<{ p: number; model: string } | null>;
+
 export interface Host {
   DB: Database;
   FILES: FileStore;
   JOBS?: JobQueue;
   SIGN_IN?: SignIn;
+  SCAN?: Scan;
 }

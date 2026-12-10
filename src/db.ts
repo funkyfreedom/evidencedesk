@@ -272,7 +272,7 @@ export async function listBatches(env: Env, status?: string) {
 }
 
 export async function getBatch(env: Env, id: string) {
-  const batch = await env.DB.prepare('SELECT b.*, s.title AS source_title, s.url AS source_url, s.author_org, s.sha256 AS source_sha, s.created_by AS source_by, s.created_at AS source_at, s.consent AS source_consent, s.provenance AS source_provenance FROM batches b LEFT JOIN sources s ON s.id=b.source_id WHERE b.id=?').bind(id).first<any>();
+  const batch = await env.DB.prepare('SELECT b.*, s.title AS source_title, s.url AS source_url, s.author_org, s.sha256 AS source_sha, s.precheck AS precheck, s.created_by AS source_by, s.created_at AS source_at, s.consent AS source_consent, s.provenance AS source_provenance FROM batches b LEFT JOIN sources s ON s.id=b.source_id WHERE b.id=?').bind(id).first<any>();
   if (!batch) return null;
   const { results: events } = await env.DB.prepare(`SELECT id FROM events WHERE batch_id=?1
     OR id IN (SELECT event_id FROM acts WHERE batch_id=?1)
@@ -434,7 +434,7 @@ export async function getCase(env: Env, id: string) {
   const c = await env.DB.prepare('SELECT * FROM cases WHERE id=?').bind(id).first<any>();
   if (!c) return null;
   const events = await listEvents(env, id);
-  const sources = (await env.DB.prepare(`SELECT id, title, kind, queue_status, created_at, sha256,
+  const sources = (await env.DB.prepare(`SELECT id, title, kind, queue_status, created_at, sha256, precheck,
        (SELECT b.id FROM batches b WHERE b.source_id=sources.id AND b.status='draft' LIMIT 1) AS draft_batch FROM sources WHERE case_id=?1
      OR id IN (SELECT ev.source_id FROM evidence ev WHERE (ev.target_type='event' AND ev.target_id IN (SELECT event_id FROM case_events WHERE case_id=?1))
        OR (ev.target_type='act' AND ev.target_id IN (SELECT a.id FROM acts a JOIN case_events ce ON ce.event_id=a.event_id WHERE ce.case_id=?1)))

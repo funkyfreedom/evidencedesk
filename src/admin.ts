@@ -4,6 +4,7 @@ import type { User } from './auth';
 import { createKey } from './api';
 import { auditLog, createCase } from './db';
 import { page, h } from './ui';
+import { precheckOn } from './precheck';
 import EXAMPLES from '../examples/public-examples.json';
 
 // Two public examples: HRW's June 2025 release on M23 killings in Goma (coded, checked, analysed)
@@ -59,6 +60,7 @@ ${newKey ? `<div class="card" role="status" style="background:var(--accent-bg)">
 <tr><td>Secure AI: address (SECURE_AI_BASE_URL)</td><td>${h(aiConfig(env, 'secure').url || 'not set')}</td></tr>
 <tr><td>Secure AI: key (secret SECURE_AI_API_KEY)</td><td>${set(env.SECURE_AI_API_KEY)}</td></tr>
 <tr><td>Lock to the secure AI (AI_LOCK)</td><td>${(env.AI_LOCK || '').toLowerCase().trim() === 'secure' ? 'on: only the secure AI is used' : 'off: set it to “secure” to switch the main AI off for good'}</td></tr>
+<tr><td>Pre-check of each source before the AI reads it (PRECHECK)</td><td>${precheckOn(env) ? 'on: a source that seems to carry orders for an AI is held for an administrator' : (env as any).SCAN ? 'off: remove PRECHECK, or set it to “on”, to switch it back on' : 'not available on this host'}</td></tr>
 <tr><td>Two-person rule: the person who hands a source in can't approve its draft (SECOND_REVIEWER)</td><td>${env.SECOND_REVIEWER === 'true' ? 'on' : 'off: set it to “true” to switch it on'}</td></tr>
 <tr><td>Send new sources to the AI as soon as they are handed in (AUTO_CODE)</td><td>${env.AUTO_CODE === 'true' ? 'on' : 'off: someone clicks “Code now”'}</td></tr>
 </tbody></table>

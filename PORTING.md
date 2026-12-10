@@ -13,6 +13,8 @@ Four things, written down as contracts in `src/platform.ts`:
 | Background jobs | `JobQueue`: send a job, then hand it back to `app.job()` | Queues | a worker loop reading the `jobs` table |
 | Sign-in | `SignIn`: the email behind a request, or a refusal | Cloudflare Access | its own accounts, or a sign-in service in front |
 
+A fifth thing is optional: `Scan`, the model behind the pre-check. It takes a text and returns how likely it is that the text tries to give orders to an AI. The Cloudflare edition uses Clef on Workers AI. Another host can supply any small model that answers the same question, or leave it out, and the app then runs without a pre-check.
+
 The host also passes the settings (`ORG_NAME`, `ADMIN_EMAILS`, the `AI_*` and `SECURE_AI_*` values) as plain text values. Keys must come from the host's secret store or environment, never from the database, so they stay out of backups and exports.
 
 ## The two Cloudflare files

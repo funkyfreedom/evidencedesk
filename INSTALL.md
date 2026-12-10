@@ -76,6 +76,18 @@ For a workspace that holds sensitive casework, add `AI_LOCK` with the value `sec
 
 “Secure” is your organisation's judgement. The app can't check who runs that AI or what they keep.
 
+### The pre-check
+
+Before a source goes to the AI you chose, a small decision model reads it and answers one question: does this text try to give orders to an AI? It runs on Workers AI in your own Cloudflare account (the model is Cloudflare's Clef), so the source goes to no other company for it, and it costs a fraction of a cent per report.
+
+- A source that passes shows “Pre-check passed”.
+- A source that probably carries such text is **held**. It isn't sent to the AI. An administrator sees the passage, and either deletes the source or sends it on with “I've read it. Code it anyway”. Both are logged.
+- Images and scans without a text layer can't be read by the pre-check and show “Not pre-checked”.
+
+It needs no setting. To switch it off, add `PRECHECK` with the value `off`. If you installed before release 0.16, your next deploy adds the Workers AI binding by itself.
+
+It is a first look. It can miss a cleverly hidden line and it can flag an innocent one, so the rule stays the same: the AI only writes drafts, and a person approves each one.
+
 Some providers can't read PDF files directly. If coding a PDF fails with that message, hand in a Word or text version, or paste the text.
 
 The coding is demanding: one call turns a long report into dozens of linked records. Use your provider's strongest model, and check the first few batches closely before you trust a cheaper one. Older settings (`ANTHROPIC_API_KEY`, `CODER_MODEL`) still work.

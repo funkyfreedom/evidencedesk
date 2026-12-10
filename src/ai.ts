@@ -1,3 +1,4 @@
+import * as P from './precheck';
 import * as D from './db';
 import type { Env } from './db';
 import { TOOLS } from './mcp';
@@ -445,6 +446,13 @@ export async function codeSource(env: AIEnv, sourceId: string, note?: Note) {
   } catch (e: any) {
     await env.DB.prepare("UPDATE sources SET queue_status='failed', notes=coalesce(notes,'') || ? WHERE id=?").bind(`\nCoding failed: ${e.message}`, sourceId).run();
     throw new PermanentError(e.message);
+  }
+  // The pre-check: a first look for text that tries to give orders to an AI. A flagged source is held
+  // here, before anything is sent to the AI in use, until an administrator has read it.
+  {
+    let seen = text || long;
+    if (!seen && s.file_key) seen = ((await (await env.FILES.get(`text/${s.id}.txt`))?.text()) || '').replace(/\n\f\n/g, '\n\n');
+    if (await P.holdBack(env, s, seen, note)) return null;
   }
   let caseNote = '';
   if (s.case_id) {

@@ -8,6 +8,7 @@ import { handleMcp } from './mcp';
 import { handleApi } from './api';
 import { ensureMigrated, SCHEMA_VERSION } from './migrate';
 import { currentUser, type User } from './auth';
+import { heldNotice, precheckBadge, release as releaseHeld } from './precheck';
 import { adminPage, adminPost, aiPage, loadExamples, wipePage } from './admin';
 import { page, h, badge, actLabel, who, quote, checksList, networkSvg, autoNarrative, savedNarrative, faviconSvg, legalSection, findingsTable, chips, safeUrl, setDemo, setAiBar } from './ui';
 
@@ -234,6 +235,11 @@ export const app = {
       if ((m = p.match(/^\/events\/([\w]+)\/(review|narrative|legal)$/)) && req.method === 'POST' && !(await env.DB.prepare("SELECT 1 FROM events WHERE id=? AND status='approved'").bind(m[1]).first())) return Response.redirect(new URL(`/events/${m[1]}?msg=notapproved`, req.url).toString(), 303);
       if ((m = p.match(/^\/events\/([\w]+)\/(review|narrative|legal)$/)) && req.method === 'POST') return enqueue(req, env, { job: m[2], id: m[1], forum: String((await req.formData().catch(() => new FormData())).get('forum') || '') }, `/events/${m[1]}?msg=${m[2]}`);
       if ((m = p.match(/^\/queue\/([\w]+)\/code$/)) && req.method === 'POST') return enqueue(req, env, { job: 'code', id: m[1] }, '/?msg=code');
+      if ((m = p.match(/^\/queue\/([\w]+)\/release$/)) && req.method === 'POST') {
+        if (!u.admin) return refuse('Administrators only', 'Only an administrator can send a held source to the AI.', 403);
+        if (!await releaseHeld(env, m[1], user)) return Response.redirect(new URL('/', req.url).toString(), 303);
+        return enqueue(req, env, { job: 'code', id: m[1] }, '/?msg=code');
+      }
       if ((m = p.match(/^\/queue\/([\w]+)\/stop$/)) && req.method === 'POST') { await D.stopCoding(env, m[1], user); return Response.redirect(new URL('/?msg=stopped', req.url).toString(), 303); }
       if ((m = p.match(/^\/sources\/([\w]+)\/delete$/)) && req.method === 'POST') {
         if (!u.admin) return refuse('Administrators only', 'Only an administrator can delete a source.', 403);
@@ -320,7 +326,7 @@ async function home(env: Env, org: string, msg?: string | null, admin = false) {
   // A job that crashed (for example out of memory) never reports back: after 20 minutes, show it as failed.
   await env.DB.prepare("UPDATE sources SET queue_status='coded' WHERE queue_status IN ('coding','failed') AND id IN (SELECT source_id FROM batches)").run();
   await env.DB.prepare("UPDATE sources SET queue_status='failed', notes=coalesce(notes,'') || '\nCoding stopped without finishing. The file may be too big. Try a smaller file, or Code now to retry.' WHERE queue_status='coding' AND (queue_started IS NULL OR queue_started < datetime('now','-20 minutes'))").run();
-  const queue = (await env.DB.prepare("SELECT id,title,url,file_key,created_by,created_at,queue_status,notes FROM sources WHERE queue_status IN ('waiting','coding','failed','stopped') ORDER BY created_at").all()).results as any[];
+  const queue = (await env.DB.prepare("SELECT id,title,url,file_key,created_by,created_at,queue_status,notes,precheck FROM sources WHERE queue_status IN ('waiting','coding','failed','stopped','held') ORDER BY created_at").all()).results as any[];
   const drafts = await D.listBatches(env, 'draft') as any[];
   const cases = await D.listCases(env);
   const events = (await D.listEvents(env) as any[]).slice(0, 6);
@@ -335,7 +341,7 @@ ${cases.length ? `<table><thead><tr><th>Case</th><th>Events</th><th>Sources</th>
 <h2>Waiting for review (${drafts.length})</h2>
 ${drafts.length ? drafts.map(b => `<div class="card"><div class="row"><strong><a href="/batches/${b.id}">${h(b.source_title)}</a></strong>${badge('draft')}</div><p class="hint">Coded by ${h(b.created_by)} via ${h(b.via)} · ${h(b.created_at)}</p></div>`).join('') : '<p class="hint">Nothing to review.</p>'}
 <h2>Handed in, waiting to be coded (${queue.length})</h2>
-${queue.length ? `<table><thead><tr><th>Source</th><th>Handed in</th><th>Status</th></tr></thead><tbody>${queue.map(q => `<tr><td>${h(q.title)}${safeUrl(q.url) ? `<br><a href="${h(safeUrl(q.url))}" rel="noopener noreferrer">${h(q.url)}</a>` : (q.url ? `<br>${h(q.url)}` : '')}${q.file_key ? `<br><a href="/files/${encodeURIComponent(q.file_key)}">Uploaded file</a>` : ''}</td><td>${h(q.created_by)}<br><span class="hint">${h(q.created_at)}</span></td><td>${q.queue_status === 'coding' ? `<span class="badge b-draft">The AI is coding…</span><span class="hint" style="display:block;margin:4px 0">Long reports take 5 to 10 minutes. Reload to check.</span><form method="post" action="/queue/${q.id}/stop" style="display:inline"><button class="btn ghost">Stop</button></form>` : `${q.queue_status === 'stopped' ? '<span class="badge">stopped</span> ' : ''}${q.queue_status === 'failed' ? `<span class="badge b-rejected">failed</span> ${q.notes ? `<span class="hint" style="display:block;margin:4px 0">${h(String(q.notes).trim().split('\n').pop()!.replace(/^Coding failed: /, ''))}</span>` : ''}` : ''}<form method="post" action="/queue/${q.id}/code" style="display:inline"><button class="btn ghost">Code now</button></form>`}${admin ? delForm(q.id) : ''}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">Queue is empty. <a href="/upload">Hand in a source</a>.</p>'}
+${queue.length ? `<table><thead><tr><th>Source</th><th>Handed in</th><th>Status</th></tr></thead><tbody>${queue.map(q => `<tr><td>${h(q.title)}${safeUrl(q.url) ? `<br><a href="${h(safeUrl(q.url))}" rel="noopener noreferrer">${h(q.url)}</a>` : (q.url ? `<br>${h(q.url)}` : '')}${q.file_key ? `<br><a href="/files/${encodeURIComponent(q.file_key)}">Uploaded file</a>` : ''}</td><td>${h(q.created_by)}<br><span class="hint">${h(q.created_at)}</span></td><td>${q.queue_status === 'held' ? heldNotice(q, admin) : q.queue_status === 'coding' ? `<span class="badge b-draft">The AI is coding…</span><span class="hint" style="display:block;margin:4px 0">Long reports take 5 to 10 minutes. Reload to check.</span><form method="post" action="/queue/${q.id}/stop" style="display:inline"><button class="btn ghost">Stop</button></form>` : `${q.queue_status === 'stopped' ? '<span class="badge">stopped</span> ' : ''}${q.queue_status === 'failed' ? `<span class="badge b-rejected">failed</span> ${q.notes ? `<span class="hint" style="display:block;margin:4px 0">${h(String(q.notes).trim().split('\n').pop()!.replace(/^Coding failed: /, ''))}</span>` : ''}` : ''}<form method="post" action="/queue/${q.id}/code" style="display:inline"><button class="btn ghost">Code now</button></form>`}${admin ? delForm(q.id) : ''}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">Queue is empty. <a href="/upload">Hand in a source</a>.</p>'}
 <h2>Recent events</h2>${eventsTable(events)}
 ${!s.sources && admin ? `<form method="post" action="/admin/examples" class="card"><strong>Empty workspace.</strong> Load two public example cases to see how it works (Human Rights Watch on Goma, and an African Commission decision). <p><button class="btn">Load the examples</button></p></form>` : ''}`, '/', org);
 }
@@ -533,7 +539,7 @@ ${c.description || c.country || c.period ? `<p class="sub">${h([c.description, c
 
 <h2 id="sources">Sources</h2>
 <p class="row noprint"><a class="btn" href="/upload?case=${c.id}">Hand in sources for this case</a><span class="hint">Several at once is fine. The AI adds new accounts to the events already here, so 5 testimonies about one massacre stay one event.</span></p>
-${sources.length ? `<table><thead><tr><th>Source</th><th>Type</th><th>Handed in</th><th>Status</th></tr></thead><tbody>${sources.map((s: any) => `<tr><td>${h(s.title)}</td><td>${h(String(s.kind || '').replace(/_/g, ' '))}</td><td><span class="hint">${h(s.created_at)}</span><br><a class="hint" href="/sources/${s.id}/integrity">Integrity check</a></td><td>${s.draft_batch ? `<a href="/batches/${s.draft_batch}">${badge('draft')} Review it</a>` : badge(s.queue_status || 'coded')}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No sources yet.</p>'}
+${sources.length ? `<table><thead><tr><th>Source</th><th>Type</th><th>Handed in</th><th>Status</th></tr></thead><tbody>${sources.map((s: any) => `<tr><td>${h(s.title)}</td><td>${h(String(s.kind || '').replace(/_/g, ' '))}</td><td><span class="hint">${h(s.created_at)}</span><br><a class="hint" href="/sources/${s.id}/integrity">Integrity check</a></td><td>${s.draft_batch ? `<a href="/batches/${s.draft_batch}">${badge('draft')} Review it</a>` : s.queue_status === 'held' ? '' : badge(s.queue_status || 'coded')} ${precheckBadge(s)}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No sources yet.</p>'}
 
 <h2 id="events">Events</h2>
 <p class="hint">Each event is one incident. Open one for its own map, narrative and legal analysis.</p>
@@ -694,7 +700,7 @@ async function batchPage(env: Env, id: string, org: string, admin = false, msg?:
   return page(`Review: ${batch.source_title}`, `
 ${notice(msg)}<p class="hint"><a href="/">Home</a> / Review</p>
 <h1>Review: ${h(batch.source_title)}</h1>
-<div class="row">${badge(batch.status)}<span class="hint">${events.length} events · ${nActs} acts · ${actors.length} people and groups · coded by ${h(batch.created_by)} via ${h(batch.via)}</span></div>
+<div class="row">${badge(batch.status)}${precheckBadge(batch)}<span class="hint">${events.length} events · ${nActs} acts · ${actors.length} people and groups · coded by ${h(batch.created_by)} via ${h(batch.via)}</span></div>
 ${safeUrl(batch.source_url) ? `<p><a href="${h(safeUrl(batch.source_url))}" rel="noopener noreferrer">Open the original source</a></p>` : ''}
 ${batch.summary ? `<p>${h(batch.summary)}</p>` : ''}
 ${batch.source_id ? `<p class="hint">Original handed in by ${h(batch.source_by || '')} on ${h(batch.source_at || '')} UTC${batch.source_sha ? ` · fingerprint ${h(String(batch.source_sha).slice(0, 16))}…` : ''} · <a href="/sources/${h(batch.source_id)}/integrity">Integrity check</a><br>Consent: ${h(D.CONSENT[batch.source_consent] || 'not recorded')}${batch.source_provenance ? ` · How it reached us: ${h(batch.source_provenance)}` : ''}</p>${batch.source_consent === 'none' || batch.source_consent === 'internal' ? `<div class="warnbox"><strong>Check consent before using this.</strong> ${batch.source_consent === 'none' ? 'Consent was not obtained or is not known.' : 'The person agreed to internal use only.'} Do not share what comes from this source outside your organisation, or send it to an outside AI service, unless that is covered.</div>` : ''}` : ''}
@@ -769,6 +775,7 @@ function helpPage(org: string, twoPerson: boolean) {
 <li>Administrators can read the activity log under Admin.</li></ul></div>
 <div class="card"><h2 style="margin-top:0">Staying safe</h2><ul>
 <li>Don't send sensitive testimonies to an outside AI service. For real casework, use an open-source model on a server your organisation controls.</li>
+<li>Before a source goes to the AI, a pre-check reads it for text written to give orders to an AI. A source that passes shows “Pre-check passed”. One that doesn't is held, and an administrator reads the passage and decides. It is a first look and can miss things: the review of every draft by a person stays the real safeguard.</li>
 <li>The button next to it shows which AI is in use. An organisation can set up two: a powerful one for public and training material, and a secure one for sensitive material. An administrator switches between them, and every switch is in the activity log.</li>
 <li>The kill switch at the top right deletes everything in this workspace.</li></ul></div>
 <p><a class="btn" href="${site}/methodology/" rel="noopener">Coding methodology</a> <a class="btn ghost" href="${site}/security/" rel="noopener">Security</a> <a class="btn ghost" href="${site}/install/" rel="noopener">Install guide</a></p>`, '/help', org);

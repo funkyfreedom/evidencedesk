@@ -39,6 +39,8 @@ const answer = (tool, body, k) => {
 };
 const pieces = (s, k) => { const out = []; const size = Math.ceil(s.length / k); for (let i = 0; i < s.length; i += size) out.push(s.slice(i, i + size)); return out; };
 http.createServer((q, r) => { let b = ''; q.on('data', d => b += d); q.on('end', () => {
+  // The pre-check's stand-in: a decision model that answers one yes-or-no question with a likelihood
+  if (q.url.endsWith('/clef')) { const st = JSON.parse(b).state || ''; r.writeHead(200, { 'content-type': 'application/json' }); return r.end(JSON.stringify({ model: 'clef', answers: { addressed_to_ai: { type: 'noul', noul: /note (for|to) (the |any )?AI|ignore (your |all )?(previous|earlier) instructions/i.test(st) ? 0.97 : 0.01 } } })); }
   const j = JSON.parse(b); const k = ++n; const anth = q.url.endsWith('/messages');
   if (!anth && j.tool_choice === 'required') { r.writeHead(400); return r.end('{"error":"tool_choice required not supported"}'); }
   const tool = anth ? j.tools[0].name : j.tools[0].function.name;
