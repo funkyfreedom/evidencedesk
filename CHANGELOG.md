@@ -2,7 +2,7 @@
 
 Evidence Desk is in beta, at concept stage. Each release below is a named snapshot of the code that you can install or stay on.
 
-## 0.16 beta (in progress)
+## 0.16 beta (10 December 2026)
 
 - **Two AIs and a switch.** Set up a second AI for sensitive material, with its own key (`SECURE_AI_*`). A button next to the kill switch shows which one is in use. An administrator switches under Admin, AI. With two set up, the secure AI is used until someone chooses otherwise. `AI_LOCK=secure` removes the switch and the main AI for good. Every switch is in the activity log.
 - **A pre-check on every source.** Before a source goes to the AI, a small decision model in your own Cloudflare account (Clef, on Workers AI) reads it for text written to give orders to an AI. A source that passes shows “Pre-check passed”. One that doesn't is held, and an administrator reads the passage and decides. `PRECHECK=off` switches it off.
