@@ -13,3 +13,5 @@ python3 tests/consistency.py        # prints ok or FAIL per step, exits 1 on any
 ```
 
 Run it before every release. When a new feature can delete or move something, add a step and a check.
+
+The stand-in AI speaks both dialects the app uses, plain and live. To test the Anthropic one, set `AI_PROVIDER=anthropic` in `.dev.vars` (keep `AI_BASE_URL`). `MOCK_BREAK=stream node tests/mock-ai.js` makes live answers break off, to check that the app asks again the plain way.

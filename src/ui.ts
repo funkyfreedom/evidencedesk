@@ -138,7 +138,7 @@ window.addEventListener('pageshow', function () { document.querySelectorAll('.bt
       var typing = /^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || '');
       if (here.length && !typing) { location.replace(here[0].target.split('#')[0] + (here[0].target.indexOf('#') > -1 ? '#' + here[0].target.split('#')[1] : '')); if (here[0].target.indexOf('#') > -1) location.reload(); return; }
       bar.textContent = '';
-      act.forEach(function (j) { bar.appendChild(row('sp', (NAMES[j.kind] || 'Working') + (j.status === 'retrying' ? ': a first try failed, trying again' : j.status === 'queued' ? ': waiting to start' : ': working') + ' (' + mins(j.secs) + '). You can leave this page.', '', '')); });
+      act.forEach(function (j) { bar.appendChild(row('sp', (NAMES[j.kind] || 'Working') + (j.status === 'retrying' ? ': a first try failed, trying again' : j.status === 'queued' ? ': waiting to start' : j.progress ? '. ' + j.progress.replace(/\\.$/, '') : ': working') + ' (' + mins(j.secs) + '). You can leave this page.', '', '')); });
       finished.forEach(function (j) { bar.appendChild(row('ok', (NAMES[j.kind] || 'Work') + ' is finished.', j.target || '/', 'See it')); });
       fail.forEach(function (j) { bar.appendChild(row('bad', (NAMES[j.kind] || 'Work') + ' failed: ' + (j.error || 'no reason given'), '', '')); });
       bar.hidden = !(act.length || finished.length || fail.length);

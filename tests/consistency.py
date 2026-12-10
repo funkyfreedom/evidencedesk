@@ -127,6 +127,11 @@ def main():
     if d1 and d2: post(f'/batches/{d1}', decision='approve'); post(f'/batches/{d2}/items', note='ok', keep_event=[r[0] for r in q("SELECT id FROM events WHERE batch_id=?", d2)], keep_act=[r[0] for r in q("SELECT id FROM acts WHERE batch_id=?", d2)])
     check('two drafts naming the same people, waiting together, then both approved')
     s5 = upload('S5', T(5)); code(s5); post(f'/sources/{s5}/recheck'); post(f'/sources/{s5}/delete'); check('quote check started, then the source deleted')
+    # A long source is read in parts at the same time; two parts naming the same incident must end as one event
+    long = ''.join(f'INCIDENT: Raid {i % 3}. Colonel X gave the order. ' + 'The witness spoke about the road and the village. ' * 180 + '\n\n' for i in range(6))
+    s7 = upload('Long', long); n0 = len(q('SELECT 1 FROM events')); code(s7)
+    if len(q('SELECT 1 FROM events')) - n0 != 3 or not q("SELECT 1 FROM audit WHERE action='usage' AND detail LIKE '%\"parts\"%'"): fails.append('long source: expected 3 events from parts'); print('FAIL long source read in parts')
+    check('a long source read in parts, then approved')
     for r in q('SELECT id FROM sources'): post(f'/sources/{r[0]}/delete')
     check('every remaining source deleted')
     left = {t: q(f'SELECT count(*) FROM {t}')[0][0] for t in ('events', 'acts', 'evidence', 'participations', 'batches')}

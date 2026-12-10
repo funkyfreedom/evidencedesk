@@ -10,7 +10,7 @@ import { currentUser, type User } from './auth';
 import { adminPage, adminPost, loadExamples, wipePage } from './admin';
 import { page, h, badge, actLabel, who, quote, checksList, networkSvg, autoNarrative, savedNarrative, faviconSvg, legalSection, findingsTable, chips, safeUrl, setDemo } from './ui';
 
-const VERSION = '0.13.1';
+const VERSION = '0.14.0';
 
 // Security headers on every response
 function secure(res: Response, isPublicAsset = false) {
@@ -71,12 +71,14 @@ export default {
       const j = msg.body;
       try {
         if (j.job === 'code' && j.jid) await codingTurn(env, j); else await jobMark(env, j.jid, 'running');
-        if (j.job === 'code') await codeSource(env, j.id);
-        if (j.job === 'review') await reviewCase(env, j.id, j.forum);
-        if (j.job === 'narrative') await writeNarrative(env, j.id);
-        if (j.job === 'legal') await analyseCase(env, j.id, j.forum);
-        if (j.job === 'case_legal') await analyseCaseGroup(env, j.id, j.forum);
-        if (j.job === 'case_narrative') await writeCaseNarrative(env, j.id);
+        // What the AI is doing right now, shown in the status bar
+        const note = j.jid ? (text: string) => { env.DB.prepare("UPDATE jobs SET progress=? WHERE id=? AND status='running'").bind(String(text).slice(0, 200), j.jid).run().catch(() => {}); } : undefined;
+        if (j.job === 'code') await codeSource(env, j.id, note);
+        if (j.job === 'review') await reviewCase(env, j.id, j.forum, note);
+        if (j.job === 'narrative') await writeNarrative(env, j.id, note);
+        if (j.job === 'legal') await analyseCase(env, j.id, j.forum, note);
+        if (j.job === 'case_legal') await analyseCaseGroup(env, j.id, j.forum, note);
+        if (j.job === 'case_narrative') await writeCaseNarrative(env, j.id, note);
         if (j.job === 'recheck') await recheckSource(env, j.id, j.who || 'system');
         if (j.job === 'suggest_cases') await suggestCases(env, j.id === 'all' ? 'all' : 'unsorted');
         await jobMark(env, j.jid, 'done');
@@ -248,7 +250,7 @@ export default {
       if ((m = p.match(/^\/files\/(.+)$/))) return file(env, decodeURIComponent(m[1]));
       if (p === '/jobs.json') {
         // What is running in the background right now, what just finished, and what failed in the last 10 minutes
-        const rows = u.demo ? [] : (await env.DB.prepare(`SELECT id, kind, target, status, error, cast((julianday('now') - julianday(created_at)) * 86400 AS INTEGER) AS secs FROM jobs
+        const rows = u.demo ? [] : (await env.DB.prepare(`SELECT id, kind, target, status, error, CASE WHEN status='running' THEN progress END AS progress, cast((julianday('now') - julianday(created_at)) * 86400 AS INTEGER) AS secs FROM jobs
           WHERE (status IN ('queued','running','retrying') AND created_at > datetime('now','-25 minutes')) OR (status='failed' AND finished_at > datetime('now','-10 minutes')) OR (status='done' AND finished_at > datetime('now','-30 seconds')) ORDER BY created_at`).all<any>()).results;
         return Response.json({ jobs: rows }, { headers: { 'cache-control': 'no-store' } });
       }
@@ -262,7 +264,7 @@ export default {
 };
 
 const MSG: Record<string, string> = {
-  code: 'The AI is coding this source. A short text takes a minute or two, a long report 5 to 10 minutes. The draft then appears under “Waiting for review”.',
+  code: 'The AI is coding this source. A short text takes a minute or two, a long report a few minutes. The bar at the top shows how far it is. The draft then appears under “Waiting for review”.',
   stopped: 'Stopped. Nothing from this job will be saved. If the AI was already answering, that answer still counts toward your API bill.',
   deleted: 'Deleted, with its file and everything coded from it.',
   wiped: 'Everything has been deleted. The workspace is empty.',
@@ -697,7 +699,7 @@ function helpPage(org: string, twoPerson: boolean) {
 <div class="card"><h2 style="margin-top:0">The steps</h2><ol>
 <li><strong>Open a case</strong> under Cases: one investigation or dossier.</li>
 <li><strong>Hand in sources</strong> for it: testimonies, reports, links. Say what the person consented to and how the material reached you. Each file gets a fingerprint.</li>
-<li><strong>Code it.</strong> Press "Code now" and the AI proposes events, acts and people, with the exact quotes.</li>
+<li><strong>Code it.</strong> Press "Code now" and the AI proposes events, acts and people, with the exact quotes. The bar at the top of every page shows how far it is. A long report is read in several parts at the same time, which is faster; its draft then says so and asks you to check that nothing is listed twice.</li>
 <li><strong>Review.</strong> Open the draft under "Waiting for review". Untick what the source doesn't support and approve the rest. Nothing counts until this step.${twoPerson ? ' Here a second person approves: you can\'t approve a source you handed in yourself.' : ''}</li>
 <li><strong>Read the case:</strong> map, timeline, narrative, what's missing and the legal analysis. Under Law, tick the treaties your work rests on: the analysis quotes only those.</li>
 <li><strong>Export</strong> the case as a ZIP for a lawyer, with the originals, fingerprints and the activity log.</li></ol></div>
