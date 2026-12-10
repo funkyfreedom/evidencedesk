@@ -1,6 +1,6 @@
 import * as D from './db';
 import type { AIEnv as Env } from './ai';
-import { codeSource, reviewCase, writeNarrative, analyseCase, PermanentError, MAX_PDF_MB, aiReady, analyseCaseGroup, writeCaseNarrative, suggestCases, recheckSource, draftSubmission } from './ai';
+import { codeSource, reviewCase, writeNarrative, analyseCase, PermanentError, MAX_PDF_MB, aiReady, aiMode, aiConfig, withAI, analyseCaseGroup, writeCaseNarrative, suggestCases, recheckSource, draftSubmission } from './ai';
 import { exportCase } from './export';
 import * as S from './submission';
 import * as L from './law';
@@ -8,10 +8,10 @@ import { handleMcp } from './mcp';
 import { handleApi } from './api';
 import { ensureMigrated, SCHEMA_VERSION } from './migrate';
 import { currentUser, type User } from './auth';
-import { adminPage, adminPost, loadExamples, wipePage } from './admin';
-import { page, h, badge, actLabel, who, quote, checksList, networkSvg, autoNarrative, savedNarrative, faviconSvg, legalSection, findingsTable, chips, safeUrl, setDemo } from './ui';
+import { adminPage, adminPost, aiPage, loadExamples, wipePage } from './admin';
+import { page, h, badge, actLabel, who, quote, checksList, networkSvg, autoNarrative, savedNarrative, faviconSvg, legalSection, findingsTable, chips, safeUrl, setDemo, setAiBar } from './ui';
 
-const VERSION = '0.15.0';
+const VERSION = '0.16.0';
 
 // Security headers on every response
 function secure(res: Response, isPublicAsset = false) {
@@ -66,10 +66,12 @@ const jobMark = (env: Env, jid: string | undefined, status: string, error?: stri
 
 export default {
   // Background jobs: the AI can take minutes on long reports, so it runs here, with retries.
-  async queue(batch: MessageBatch<any>, env: Env) {
-    await ensureMigrated(env.DB);
+  async queue(batch: MessageBatch<any>, base: Env) {
+    await ensureMigrated(base.DB);
     for (const msg of batch.messages) {
       const j = msg.body;
+      // The AI in use is read when the job starts, so a job waiting in line follows a switch made since.
+      const env = await withAI(base);
       try {
         if (j.job === 'code' && j.jid) await codingTurn(env, j); else await jobMark(env, j.jid, 'running');
         // What the AI is doing right now, shown in the status bar
@@ -94,12 +96,15 @@ export default {
       }
     }
   },
-  async fetch(req: Request, env: Env): Promise<Response> {
+  async fetch(req: Request, base: Env): Promise<Response> {
+    let env = base;
     const url = new URL(req.url);
     const p = url.pathname.replace(/\/+$/, '') || '/';
     if (p === '/favicon.svg') return secure(new Response(faviconSvg, { headers: { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=86400' } }), true);
     if (p === '/health') return secure(Response.json({ ok: true, version: VERSION, schema: SCHEMA_VERSION }));
     await ensureMigrated(env.DB);
+    const ai = await aiMode(env);
+    env = Object.assign(Object.create(base), { AI_MODE_NOW: ai.mode });
     // Other software uses API keys on /api/v1 (Cloudflare Access lets this path through).
     if (p.startsWith('/api/v1/')) {
       if (env.DEMO_MODE === 'true') return secure(Response.json({ error: 'The demo has no API' }, { status: 404 }));
@@ -108,6 +113,7 @@ export default {
     setDemo(env.DEMO_MODE === 'true');
     if (env.DEMO_MODE === 'true') await loadExamples(env, 'demo-setup', true);
     const u = await currentUser(req, env);
+    { const c = aiConfig(env); setAiBar(env.DEMO_MODE === 'true' ? null : { mode: ai.mode, model: c.model || 'not set', both: ai.both, locked: ai.locked, admin: !!u?.admin }); }
     if (!u) return secure(refuse('Sign-in required', 'This workspace is private. Open it through your organisation\'s sign-in link.', 403));
     // Changes must come from this site's own pages: a form on another site can't act with a signed-in person's session.
     if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -134,6 +140,7 @@ export default {
       if (p === '/admin' || p.startsWith('/admin/')) {
         if (!u.admin) return refuse('Admins only', 'Ask an administrator of this workspace.', 403);
         if (p === '/admin/wipe' && req.method !== 'POST') return wipePage(env, org);
+        if (p === '/admin/ai' && req.method !== 'POST') return aiPage(env, org);
         return req.method === 'POST' ? adminPost(req, env, u, p, org) : adminPage(env, u, org);
       }
       if (p === '/') return home(env, org, url.searchParams.get('msg'), u.admin);
@@ -304,7 +311,8 @@ const MSG: Record<string, string> = {
   sugpart: 'Done. Some events in the proposal no longer exist, because their source was deleted since, so they were left out.',
   sugold: 'That proposal was already applied or replaced, so nothing was changed. Run the grouping again for a fresh one.',
   lawsaved: 'Saved. Legal analyses written from now on use this selection. Earlier ones keep the law they were written with.',
-  nokey: 'No AI is connected yet. Add your AI provider\'s key as the Cloudflare secret AI_API_KEY (see Admin for the settings).',
+  nokey: 'The AI in use is not fully set up yet: its key, model or address is missing. An administrator can see what is missing under Admin.',
+  aimode: 'Done. The AI in use has changed. Every job that starts from now on uses it, and the change is in the activity log.',
 };
 const delForm = (id: string) => `<details class="del" style="display:inline-block;margin-left:6px"><summary class="btn ghost" style="display:inline-block">Delete</summary><form method="post" action="/sources/${id}/delete" style="margin-top:6px"><span class="hint">Deletes the file and anything coded from it. This can't be undone.</span><br><button class="btn bad">Yes, delete it</button></form></details>`;
 const notice = (m?: string | null) => m && MSG[m] ? `<div class="card" role="status" style="background:var(--accent-bg)">${MSG[m]}</div>` : '';
@@ -763,6 +771,7 @@ function helpPage(org: string, twoPerson: boolean) {
 <li>Administrators can read the activity log under Admin.</li></ul></div>
 <div class="card"><h2 style="margin-top:0">Staying safe</h2><ul>
 <li>Don't send sensitive testimonies to an outside AI service. For real casework, use an open-source model on a server your organisation controls.</li>
+<li>The button next to it shows which AI is in use. An organisation can set up two: a powerful one for public and training material, and a secure one for sensitive material. An administrator switches between them, and every switch is in the activity log.</li>
 <li>The kill switch at the top right deletes everything in this workspace.</li></ul></div>
 <p><a class="btn" href="${site}/methodology/" rel="noopener">Coding methodology</a> <a class="btn ghost" href="${site}/security/" rel="noopener">Security</a> <a class="btn ghost" href="${site}/install/" rel="noopener">Install guide</a></p>`, '/help', org);
 }

@@ -59,6 +59,23 @@ Evidence Desk works with any AI that has an API. It speaks the two common dialec
 | OpenRouter (many models, one key) | `openrouter` | required, e.g. `vendor/model-name` | |
 | Anything else OpenAI-compatible: Groq, DeepSeek, Together, or a model on your own server with Ollama, vLLM or LM Studio | `custom` | required | Set `AI_BASE_URL`, e.g. `https://your-server/v1`. A server with no key: set `AI_API_KEY` to `none` |
 
+### Two AIs and a switch
+
+You can set up a second AI for sensitive material, with its own key, next to the main one. A typical pair: a frontier model as the main AI for public and training material, and an open model on a server your organisation controls, or with a provider it trusts, as the secure AI.
+
+| Name | Type | Value |
+|---|---|---|
+| `SECURE_AI_PROVIDER` | Text | `custom`, or one of the names in the table above |
+| `SECURE_AI_BASE_URL` | Text | the address of the API, for `custom`, e.g. `https://your-server/v1` |
+| `SECURE_AI_MODEL` | Text | the model name |
+| `SECURE_AI_API_KEY` | **Secret** | the key for that AI |
+
+Once both are set up, a button next to the kill switch shows which AI is in use, and an administrator can switch under Admin, AI. Until someone chooses, the secure AI is used. A switch to the main AI asks for a confirmation, every switch is written to the activity log, and every draft records which AI wrote it. Keys stay in your host's secret store: the app never shows them and never writes them to the database.
+
+For a workspace that holds sensitive casework, add `AI_LOCK` with the value `secure`. The switch disappears and the main AI is never used.
+
+“Secure” is your organisation's judgement. The app can't check who runs that AI or what they keep.
+
 Some providers can't read PDF files directly. If coding a PDF fails with that message, hand in a Word or text version, or paste the text.
 
 The coding is demanding: one call turns a long report into dozens of linked records. Use your provider's strongest model, and check the first few batches closely before you trust a cheaper one. Older settings (`ANTHROPIC_API_KEY`, `CODER_MODEL`) still work.

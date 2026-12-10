@@ -77,15 +77,22 @@ nav.bottom{display:none}
 .kill summary::-webkit-details-marker{display:none}.kill summary:focus-visible{outline:3px solid #fff;outline-offset:2px}
 .kill .menu{position:absolute;right:0;top:calc(100% + 8px);width:260px;background:#fff;color:var(--ink,#14202e);border:1px solid var(--line);border-radius:10px;padding:14px;box-shadow:0 8px 24px rgba(0,0,0,.18);z-index:9}
 .kill .menu p{margin:0 0 10px;font-size:14px}.kill .menu .btn{display:block;text-align:center}
+.aim{position:relative;flex:none;margin-right:8px}.aim summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:6px;min-height:44px;padding:0 12px;border-radius:8px;color:#fff;font-weight:700;font-size:15px;border:1px solid rgba(255,255,255,.55)}
+.aim.secure summary{background:#0f6b4f}.aim.powerful summary{background:#8a5a00}
+.aim summary::-webkit-details-marker{display:none}.aim summary:focus-visible{outline:3px solid #fff;outline-offset:2px}
+.aim .menu{position:absolute;right:0;top:calc(100% + 8px);width:280px;max-width:calc(100vw - 24px);background:#fff;color:var(--ink,#14202e);border:1px solid var(--line);border-radius:10px;padding:14px;box-shadow:0 8px 24px rgba(0,0,0,.18);z-index:9}
+.aim .menu p{margin:0 0 10px;font-size:14px}.aim .menu .btn{display:block;text-align:center}
 @media (max-width:760px){
  nav.main{display:none;position:absolute;top:100%;left:0;right:0;flex-direction:column;background:var(--brand);padding:8px}
  nav.main.open{display:flex}.burger{display:block}
+ .aim{order:1;margin-left:auto;margin-right:6px}.aim summary{padding:0 10px}.aim+.kill{margin-left:0}
  .kill{order:1;margin-left:auto}.burger{order:2;margin-left:4px}.kill .kl{display:none}.kill summary{padding:0 14px;font-size:18px}
  h1{font-size:23px}
+ @media (max-width:430px){.aim .al{display:none}.aim .menu{right:-60px}}
  nav.bottom{display:flex;position:fixed;bottom:0;left:0;right:0;z-index:6;background:#fff;border-top:1px solid var(--line);justify-content:space-around;padding:6px 0 calc(6px + env(safe-area-inset-bottom))}
  nav.bottom a{display:flex;flex-direction:column;align-items:center;font-size:12px;color:var(--muted);text-decoration:none;min-width:60px;padding:4px}
  nav.bottom a span{font-size:20px;line-height:1.1}nav.bottom a[aria-current=page]{color:var(--accent);font-weight:700}
- th,td{padding:8px}
+ th,td{padding:8px;overflow-wrap:anywhere}
 }
 @media print{header.top,nav.bottom,footer.site,.noprint{display:none!important}main{padding:0}body{background:#fff}.card{border:0;padding:0}}
 `;
@@ -96,6 +103,20 @@ const BOTTOM = NAV.filter(n => n[0] !== '/law' && n[0] !== '/admin' && n[0] !== 
 // The public demo: read-only, example data, no kill switch.
 let DEMO = false;
 export const setDemo = (v: boolean) => { DEMO = v; };
+// Which AI is in use, shown in the header next to the kill switch.
+type AiBar = { mode: 'powerful' | 'secure'; model: string; both: boolean; locked: boolean; admin: boolean } | null;
+let AIBAR: AiBar = null;
+export const setAiBar = (v: AiBar) => { AIBAR = v; };
+const LOCK_SVG = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 1a3.5 3.5 0 0 0-3.5 3.5V7H4a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1h-.5V4.5A3.5 3.5 0 0 0 8 1zm-2 3.500a2 2 0 1 1 4 0V7H6z"/></svg>';
+const BOLT_SVG = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M9.500 1 3 9h4l-.500 6L13 7H9z"/></svg>';
+function aiChip() {
+  if (DEMO || !AIBAR) return '';
+  const a = AIBAR, sec = a.mode === 'secure', name = sec ? 'Secure AI' : 'Powerful AI';
+  const next = a.locked ? '<p>This workspace is locked to the secure AI in its settings.</p>'
+    : a.both ? (a.admin ? '<a class="btn" href="/admin/ai">Switch…</a>' : '<p>An administrator can switch it.</p>')
+    : a.admin ? '<a class="btn ghost" href="/admin/ai">Add a second AI…</a>' : '';
+  return `<details class="aim ${a.mode}"><summary aria-label="AI in use: ${name}">${sec ? LOCK_SVG : BOLT_SVG}<span class="al">${name}</span></summary><div class="menu"><p><strong>${name} is in use.</strong> ${sec ? 'This is the AI your organisation set up for sensitive material.' : 'Use it for public and training material. Sensitive testimonies belong with a secure AI.'}</p><p class="hint" style="word-break:break-all">Model: ${h(a.model)}</p>${next}</div></details>`;
+}
 export function page(title: string, body: string, path = '/', org = 'Evidence Desk') {
   const cur = (href: string) => (href === '/' ? path === '/' : path.startsWith(href)) ? ' aria-current="page"' : '';
   const links = NAV.filter(n => !DEMO || (n[0] !== '/admin' && n[0] !== '/upload')).map(([href, label]) => `<a href="${href}"${cur(href)}>${label}</a>`).join('');
@@ -113,7 +134,7 @@ export function page(title: string, body: string, path = '/', org = 'Evidence De
 <header class="top"><div class="in"><a class="logo" href="/"><img src="/favicon.svg" alt="" width="28" height="28">${h(org)}</a>
 <button class="burger" aria-label="Menu" aria-expanded="false" aria-controls="mainnav" onclick="const n=document.getElementById('mainnav');const o=n.classList.toggle('open');this.setAttribute('aria-expanded',o)">☰</button>
 <nav class="main" id="mainnav" aria-label="Main">${links}</nav>
-${DEMO ? '' : `<details class="kill"><summary aria-label="Kill switch"><span aria-hidden="true">⏻</span><span class="kl">Kill switch</span></summary><div class="menu"><p>Deletes every record and file in this workspace.</p><a class="btn bad" href="/admin/wipe">Delete everything…</a></div></details>`}</div></header>
+${aiChip()}${DEMO ? '' : `<details class="kill"><summary aria-label="Kill switch"><span aria-hidden="true">⏻</span><span class="kl">Kill switch</span></summary><div class="menu"><p>Deletes every record and file in this workspace.</p><a class="btn bad" href="/admin/wipe">Delete everything…</a></div></details>`}</div></header>
 <div id="jobs" class="jobs noprint" role="status" aria-live="polite" hidden></div>
 <main id="main">${DEMO ? '<div class="card" role="note" style="background:var(--warn-bg);margin-bottom:16px"><strong>Public demo.</strong> Two public examples, read-only: a Human Rights Watch release on Goma and an African Commission decision. Buttons that change things are switched off, and no AI runs here. <a href="https://evidencedesk.org/install/">Install your own</a></div>' : ''}${body}</main>
 <footer class="site"><p>${h(org)} · ${DEMO ? 'public demo with example data' : 'private workspace, not indexed by search engines'} · <a href="/help">Help</a> · <a href="/accessibility">Accessibility statement</a></p></footer>
