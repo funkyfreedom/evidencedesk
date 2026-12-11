@@ -2,6 +2,11 @@
 
 Evidence Desk is in beta, at concept stage. Each release below is a named snapshot of the code that you can install or stay on.
 
+## 0.17 beta (11 December 2026)
+
+- **An AI for each document.** With two AIs set up, you choose one when you hand in a document: the secure AI unless you pick the powerful one, which confirms it is public material or for training. Anyone can change it later from the queue or the case page; moving a document to the powerful AI asks for the same confirmation. Anything that reads several documents (coding in a case, a case narrative, a legal analysis, a submission, grouping) uses the secure AI as soon as one of them is set to secure. Documents handed in before this follow the old workspace setting, which an administrator can change under Admin, AI. Every choice is in the activity log. The API takes `ai: "powerful"` with `public: true`.
+- **A Safety menu** in the header replaces the AI button and the red kill switch button: it shows the AIs and holds the kill switch, one click further away.
+
 ## 0.16 beta (10 December 2026)
 
 - **Two AIs and a switch.** Set up a second AI for sensitive material, with its own key (`SECURE_AI_*`). A button next to the kill switch shows which one is in use. An administrator switches under Admin, AI. With two set up, the secure AI is used until someone chooses otherwise. `AI_LOCK=secure` removes the switch and the main AI for good. Every switch is in the activity log.

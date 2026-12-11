@@ -20,10 +20,10 @@ export async function handleApi(req: Request, env: Env, path: string): Promise<R
       need('submit');
       if ((req.headers.get('content-type') || '').includes('multipart/form-data')) {
         const f = await req.formData(); const file = f.get('file');
-        return Response.json(await D.queueSource(env, { title: String(f.get('title') || 'Untitled'), url: String(f.get('url') || ''), text: String(f.get('text') || ''), kind: String(f.get('kind') || 'report'), author_org: String(f.get('author_org') || ''), file: file && typeof file !== 'string' ? file : undefined }, who), { status: 201 });
+        return Response.json(await D.queueSource(env, { title: String(f.get('title') || 'Untitled'), url: String(f.get('url') || ''), text: String(f.get('text') || ''), kind: String(f.get('kind') || 'report'), author_org: String(f.get('author_org') || ''), file: file && typeof file !== 'string' ? file : undefined, ai_mode: f.get('ai') === 'powerful' && f.get('public') === 'true' ? 'powerful' : 'secure' }, who), { status: 201 });
       }
       const j: any = await req.json();
-      return Response.json(await D.queueSource(env, { title: String(j.title || ''), url: j.url ? String(j.url) : '', text: j.text ? String(j.text) : '', kind: j.kind ? String(j.kind) : 'report', author_org: j.author_org ? String(j.author_org) : '', case_id: typeof j.case_id === 'string' ? j.case_id : null, consent: j.consent ? String(j.consent) : '', provenance: j.provenance ? String(j.provenance) : '' }, who), { status: 201 });
+      return Response.json(await D.queueSource(env, { title: String(j.title || ''), url: j.url ? String(j.url) : '', text: j.text ? String(j.text) : '', kind: j.kind ? String(j.kind) : 'report', author_org: j.author_org ? String(j.author_org) : '', case_id: typeof j.case_id === 'string' ? j.case_id : null, consent: j.consent ? String(j.consent) : '', provenance: j.provenance ? String(j.provenance) : '', ai_mode: j.ai === 'powerful' && j.public === true ? 'powerful' : 'secure' }, who), { status: 201 });
     }
     if (path === '/api/v1/batches' && m === 'POST') { need('write'); return Response.json(await D.ingestBatch(env, await req.json(), who, 'api'), { status: 201 }); }
     if (path === '/api/v1/batches' && m === 'GET') { need('read'); return Response.json(await D.listBatches(env, new URL(req.url).searchParams.get('status') || undefined)); }

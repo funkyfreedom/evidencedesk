@@ -10,9 +10,9 @@ import { ensureMigrated, SCHEMA_VERSION } from './migrate';
 import { currentUser, type User } from './auth';
 import { heldNotice, precheckBadge, release as releaseHeld } from './precheck';
 import { adminPage, adminPost, aiPage, loadExamples, wipePage } from './admin';
-import { page, h, badge, actLabel, who, quote, checksList, networkSvg, autoNarrative, savedNarrative, faviconSvg, legalSection, findingsTable, chips, safeUrl, setDemo, setAiBar } from './ui';
+import { page, h, badge, actLabel, who, quote, checksList, networkSvg, autoNarrative, savedNarrative, faviconSvg, legalSection, findingsTable, chips, safeUrl, setDemo, setAiBar, aiTag, aiPicker } from './ui';
 
-const VERSION = '0.16.0';
+const VERSION = '0.17.0';
 
 // Security headers on every response
 function secure(res: Response, isPublicAsset = false) {
@@ -33,7 +33,7 @@ const refuse = (title: string, body: string, status: number) =>
   new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${title}</title></head><body style="font:16px/1.6 system-ui,sans-serif;max-width:560px;margin:15vh auto;padding:0 20px;color:#14202e"><h1 style="font-size:24px">${title}</h1><p>${body}</p></body></html>`, { status, headers: { 'content-type': 'text/html; charset=utf-8' } });
 
 async function enqueue(req: Request, env: Env, job: any, back: string) {
-  if (!aiReady(env)) return Response.redirect(new URL(back.replace(/msg=\w+/, 'msg=nokey'), req.url).toString(), 303);
+  if (!aiReady(await withAI(env, job))) return Response.redirect(new URL(back.replace(/msg=\w+/, 'msg=nokey'), req.url).toString(), 303);
   if (job.job === 'code') {
     // One job per source at a time: a second click while the AI is working does nothing
     const r = await env.DB.prepare("UPDATE sources SET queue_status='coding', queue_started=datetime('now') WHERE id=? AND queue_status<>'coding'").bind(job.id).run();
@@ -70,8 +70,8 @@ export const app = {
   // Returns 'done' when the job is finished or not worth repeating, 'retry' when the host should try again.
   async job(base: Env, j: any, attempts = 1): Promise<'done' | 'retry'> {
     await ensureMigrated(base.DB);
-    // The AI in use is read when the job starts, so a job waiting in line follows a switch made since.
-    const env = await withAI(base);
+    // Which AI is read when the job starts, from the sources it reads: secure as soon as one is sensitive.
+    const env = await withAI(base, j);
     try {
       if (j.job === 'code' && j.jid) await codingTurn(env, j); else await jobMark(env, j.jid, 'running');
       // What the AI is doing right now, shown in the status bar
@@ -112,7 +112,7 @@ export const app = {
     setDemo(env.DEMO_MODE === 'true');
     if (env.DEMO_MODE === 'true') await loadExamples(env, 'demo-setup', true);
     const u = await currentUser(req, env);
-    { const c = aiConfig(env); setAiBar(env.DEMO_MODE === 'true' ? null : { mode: ai.mode, model: c.model || 'not set', both: ai.both, locked: ai.locked, admin: !!u?.admin }); }
+    setAiBar(env.DEMO_MODE === 'true' ? null : { both: ai.both, locked: ai.locked, admin: !!u?.admin, secModel: aiConfig(env, 'secure').model || 'no model set', mainModel: aiConfig(env, 'powerful').model || 'no model set', oneModel: aiConfig(env).model || 'not set', fallback: ai.mode });
     if (!u) return secure(refuse('Sign-in required', 'This workspace is private. Open it through your organisation\'s sign-in link.', 403));
     // Changes must come from this site's own pages: a form on another site can't act with a signed-in person's session.
     if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -190,9 +190,24 @@ export const app = {
         if (u.demo) return refuse('Not in the demo', 'The export is switched off in the public demo. <a href="/">Back to the demo</a>.', 403);
         return (await exportCase(env, m[1], user, org, VERSION)) || page('Not found', '<h1>Case not found</h1>', '/cases', org);
       }
+      if ((m = p.match(/^\/sources\/([\w]+)\/ai$/)) && req.method === 'POST') {
+        const f = await req.formData();
+        const to = f.get('mode') === 'powerful' ? 'powerful' : 'secure';
+        const back = req.headers.get('referer') && new URL(req.headers.get('referer')!).origin === url.origin ? new URL(req.headers.get('referer')!).pathname : '/';
+        const ai = await aiMode(env);
+        if (!ai.both) return page('Nothing changed', `<h1>Nothing changed</h1><p>${ai.locked ? 'This workspace is locked to the secure AI.' : 'Only one AI is set up, so every document goes to it.'}</p><p><a href="${h(back)}">Go back</a></p>`, back, org);
+        if (to === 'powerful' && f.get('public') !== '1') return page('Nothing changed', '<h1>Nothing changed</h1><p>Tick the box to confirm this is public material, or for training.</p><p><a href="javascript:history.back()">Go back</a></p>', back, org);
+        const s = await env.DB.prepare('SELECT id,title,ai_mode FROM sources WHERE id=?').bind(m[1]).first<any>();
+        if (!s) return page('Not found', '<h1>Document not found</h1>', back, org);
+        await env.DB.batch([
+          env.DB.prepare('UPDATE sources SET ai_mode=? WHERE id=?').bind(to, m[1]),
+          env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind(user, 'web', 'source_ai', 'source', m[1], `${String(s.title).slice(0, 120)}: set to the ${to} AI${to === 'powerful' ? ' (confirmed as public or training material)' : ''}`),
+        ]);
+        return Response.redirect(new URL(`${back}?msg=ai_${to}`, req.url).toString(), 303);
+      }
       if ((m = p.match(/^\/sources\/([\w]+)\/recheck$/)) && req.method === 'POST') {
         // Reading a PDF takes a while, so it runs in the background when a job queue is there
-        if (env.JOBS) { const job: any = { job: 'recheck', id: m[1], who: user }; await track(env, job, `/sources/${m[1]}/integrity`, user); await env.JOBS.send(job); } else await recheckSource(env, m[1], user);
+        if (env.JOBS) { const job: any = { job: 'recheck', id: m[1], who: user }; await track(env, job, `/sources/${m[1]}/integrity`, user); await env.JOBS.send(job); } else await recheckSource(await withAI(env, { job: 'recheck', id: m[1] }), m[1], user);
         return Response.redirect(new URL(`/sources/${m[1]}/integrity?msg=recheck`, req.url).toString(), 303);
       }
       if ((m = p.match(/^\/actors\/([\w]+)\/(merge|unmerge)$/)) && req.method === 'POST') {
@@ -316,7 +331,8 @@ const MSG: Record<string, string> = {
   sugold: 'That proposal was already applied or replaced, so nothing was changed. Run the grouping again for a fresh one.',
   lawsaved: 'Saved. Legal analyses written from now on use this selection. Earlier ones keep the law they were written with.',
   nokey: 'The AI in use is not fully set up yet: its key, model or address is missing. An administrator can see what is missing under Admin.',
-  aimode: 'Done. The AI in use has changed. Every job that starts from now on uses it, and the change is in the activity log.',
+  ai_powerful: 'Done. This document goes to the powerful AI from now on. The change is in the activity log.',
+  ai_secure: 'Done. This document goes to the secure AI from now on. The change is in the activity log.',
 };
 const delForm = (id: string) => `<details class="del" style="display:inline-block;margin-left:6px"><summary class="btn ghost" style="display:inline-block">Delete</summary><form method="post" action="/sources/${id}/delete" style="margin-top:6px"><span class="hint">Deletes the file and anything coded from it. This can't be undone.</span><br><button class="btn bad">Yes, delete it</button></form></details>`;
 const notice = (m?: string | null) => m && MSG[m] ? `<div class="card" role="status" style="background:var(--accent-bg)">${MSG[m]}</div>` : '';
@@ -326,7 +342,7 @@ async function home(env: Env, org: string, msg?: string | null, admin = false) {
   // A job that crashed (for example out of memory) never reports back: after 20 minutes, show it as failed.
   await env.DB.prepare("UPDATE sources SET queue_status='coded' WHERE queue_status IN ('coding','failed') AND id IN (SELECT source_id FROM batches)").run();
   await env.DB.prepare("UPDATE sources SET queue_status='failed', notes=coalesce(notes,'') || '\nCoding stopped without finishing. The file may be too big. Try a smaller file, or Code now to retry.' WHERE queue_status='coding' AND (queue_started IS NULL OR queue_started < datetime('now','-20 minutes'))").run();
-  const queue = (await env.DB.prepare("SELECT id,title,url,file_key,created_by,created_at,queue_status,notes,precheck FROM sources WHERE queue_status IN ('waiting','coding','failed','stopped','held') ORDER BY created_at").all()).results as any[];
+  const queue = (await env.DB.prepare("SELECT id,title,url,file_key,created_by,created_at,queue_status,notes,precheck,ai_mode FROM sources WHERE queue_status IN ('waiting','coding','failed','stopped','held') ORDER BY created_at").all()).results as any[];
   const drafts = await D.listBatches(env, 'draft') as any[];
   const cases = await D.listCases(env);
   const events = (await D.listEvents(env) as any[]).slice(0, 6);
@@ -341,7 +357,7 @@ ${cases.length ? `<table><thead><tr><th>Case</th><th>Events</th><th>Sources</th>
 <h2>Waiting for review (${drafts.length})</h2>
 ${drafts.length ? drafts.map(b => `<div class="card"><div class="row"><strong><a href="/batches/${b.id}">${h(b.source_title)}</a></strong>${badge('draft')}</div><p class="hint">Coded by ${h(b.created_by)} via ${h(b.via)} · ${h(b.created_at)}</p></div>`).join('') : '<p class="hint">Nothing to review.</p>'}
 <h2>Handed in, waiting to be coded (${queue.length})</h2>
-${queue.length ? `<table><thead><tr><th>Source</th><th>Handed in</th><th>Status</th></tr></thead><tbody>${queue.map(q => `<tr><td>${h(q.title)}${safeUrl(q.url) ? `<br><a href="${h(safeUrl(q.url))}" rel="noopener noreferrer">${h(q.url)}</a>` : (q.url ? `<br>${h(q.url)}` : '')}${q.file_key ? `<br><a href="/files/${encodeURIComponent(q.file_key)}">Uploaded file</a>` : ''}</td><td>${h(q.created_by)}<br><span class="hint">${h(q.created_at)}</span></td><td>${q.queue_status === 'held' ? heldNotice(q, admin) : q.queue_status === 'coding' ? `<span class="badge b-draft">The AI is coding…</span><span class="hint" style="display:block;margin:4px 0">Long reports take 5 to 10 minutes. Reload to check.</span><form method="post" action="/queue/${q.id}/stop" style="display:inline"><button class="btn ghost">Stop</button></form>` : `${q.queue_status === 'stopped' ? '<span class="badge">stopped</span> ' : ''}${q.queue_status === 'failed' ? `<span class="badge b-rejected">failed</span> ${q.notes ? `<span class="hint" style="display:block;margin:4px 0">${h(String(q.notes).trim().split('\n').pop()!.replace(/^Coding failed: /, ''))}</span>` : ''}` : ''}<form method="post" action="/queue/${q.id}/code" style="display:inline"><button class="btn ghost">Code now</button></form>`}${admin ? delForm(q.id) : ''}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">Queue is empty. <a href="/upload">Hand in a source</a>.</p>'}
+${queue.length ? `<table><thead><tr><th>Source</th><th>Handed in</th><th>Status</th></tr></thead><tbody>${queue.map(q => `<tr><td>${h(q.title)}${aiTag(q) ? `<br>${aiTag(q)}` : ''}${safeUrl(q.url) ? `<br><a href="${h(safeUrl(q.url))}" rel="noopener noreferrer">${h(q.url)}</a>` : (q.url ? `<br>${h(q.url)}` : '')}${q.file_key ? `<br><a href="/files/${encodeURIComponent(q.file_key)}">Uploaded file</a>` : ''}</td><td>${h(q.created_by)}<br><span class="hint">${h(q.created_at)}</span></td><td>${q.queue_status === 'held' ? heldNotice(q, admin) : q.queue_status === 'coding' ? `<span class="badge b-draft">The AI is coding…</span><span class="hint" style="display:block;margin:4px 0">Long reports take 5 to 10 minutes. Reload to check.</span><form method="post" action="/queue/${q.id}/stop" style="display:inline"><button class="btn ghost">Stop</button></form>` : `${q.queue_status === 'stopped' ? '<span class="badge">stopped</span> ' : ''}${q.queue_status === 'failed' ? `<span class="badge b-rejected">failed</span> ${q.notes ? `<span class="hint" style="display:block;margin:4px 0">${h(String(q.notes).trim().split('\n').pop()!.replace(/^Coding failed: /, ''))}</span>` : ''}` : ''}<form method="post" action="/queue/${q.id}/code" style="display:inline"><button class="btn ghost">Code now</button></form>`}${admin ? delForm(q.id) : ''}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">Queue is empty. <a href="/upload">Hand in a source</a>.</p>'}
 <h2>Recent events</h2>${eventsTable(events)}
 ${!s.sources && admin ? `<form method="post" action="/admin/examples" class="card"><strong>Empty workspace.</strong> Load two public example cases to see how it works (Human Rights Watch on Goma, and an African Commission decision). <p><button class="btn">Load the examples</button></p></form>` : ''}`, '/', org);
 }
@@ -539,7 +555,7 @@ ${c.description || c.country || c.period ? `<p class="sub">${h([c.description, c
 
 <h2 id="sources">Sources</h2>
 <p class="row noprint"><a class="btn" href="/upload?case=${c.id}">Hand in sources for this case</a><span class="hint">Several at once is fine. The AI adds new accounts to the events already here, so 5 testimonies about one massacre stay one event.</span></p>
-${sources.length ? `<table><thead><tr><th>Source</th><th>Type</th><th>Handed in</th><th>Status</th></tr></thead><tbody>${sources.map((s: any) => `<tr><td>${h(s.title)}</td><td>${h(String(s.kind || '').replace(/_/g, ' '))}</td><td><span class="hint">${h(s.created_at)}</span><br><a class="hint" href="/sources/${s.id}/integrity">Integrity check</a></td><td>${s.draft_batch ? `<a href="/batches/${s.draft_batch}">${badge('draft')} Review it</a>` : s.queue_status === 'held' ? '' : badge(s.queue_status || 'coded')} ${precheckBadge(s)}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No sources yet.</p>'}
+${sources.length ? `<table><thead><tr><th>Source</th><th>Type</th><th>Handed in</th><th>Status</th></tr></thead><tbody>${sources.map((s: any) => `<tr><td>${h(s.title)}<br>${aiTag(s)}</td><td>${h(String(s.kind || '').replace(/_/g, ' '))}</td><td><span class="hint">${h(s.created_at)}</span><br><a class="hint" href="/sources/${s.id}/integrity">Integrity check</a></td><td>${s.draft_batch ? `<a href="/batches/${s.draft_batch}">${badge('draft')} Review it</a>` : s.queue_status === 'held' ? '' : badge(s.queue_status || 'coded')} ${precheckBadge(s)}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No sources yet.</p>'}
 
 <h2 id="events">Events</h2>
 <p class="hint">Each event is one incident. Open one for its own map, narrative and legal analysis.</p>
@@ -594,6 +610,7 @@ ${done ? `<div class="card" role="status" style="background:var(--accent-bg)"><s
  <label for="url">Link</label><input id="url" name="url" type="url" placeholder="https://">
  <label for="file">Files</label><input id="file" name="file" type="file" multiple accept=".pdf,.doc,.docx,.txt,.jpg,.jpeg,.png,.mp3,.m4a,.mp4"><p class="hint">Pick one or several files. Each one becomes its own source. PDF, Word (.docx), text or image. PDFs up to ${MAX_PDF_MB} MB: for a bigger report, save only the pages you need. Audio is stored, but needs a transcript before coding.</p>
  <label for="text">Or paste the text</label><textarea id="text" name="text"></textarea>
+ ${aiPicker()}
  <p class="hint">Testimonies can identify people at risk. Only hand in what your organisation is allowed to store here.</p>
  <p><button class="btn" type="submit">Hand in</button></p>
 </form>`, '/upload', org);
@@ -604,11 +621,11 @@ async function uploadPost(req: Request, env: Env, user: string) {
   let caseId = String(f.get('case_id') || '');
   if (caseId === '__new') caseId = String(f.get('new_case') || '').trim() ? await D.createCase(env, String(f.get('new_case')).slice(0, 200), '', user) : '';
   const files = (f.getAll('file') as any[]).filter(x => x && typeof x !== 'string' && x.size);
-  const base = { title: String(f.get('title') || 'Untitled'), kind: String(f.get('kind') || 'report'), author_org: String(f.get('author_org') || ''), case_id: caseId || null, consent: String(f.get('consent') || ''), provenance: String(f.get('provenance') || '') };
+  const base = { title: String(f.get('title') || 'Untitled'), kind: String(f.get('kind') || 'report'), author_org: String(f.get('author_org') || ''), case_id: caseId || null, consent: String(f.get('consent') || ''), provenance: String(f.get('provenance') || ''), ai_mode: f.get('ai_mode') === 'powerful' ? 'powerful' : 'secure' };
   const ids: string[] = [];
   if (files.length) for (const file of files) ids.push((await D.queueSource(env, { ...base, title: files.length > 1 ? `${base.title}: ${file.name}` : base.title, url: files.length === 1 ? String(f.get('url') || '') : '', text: files.length === 1 ? String(f.get('text') || '') : '', file }, user)).source_id);
   else ids.push((await D.queueSource(env, { ...base, url: String(f.get('url') || ''), text: String(f.get('text') || '') }, user)).source_id);
-  if (aiReady(env) && (env as any).AUTO_CODE === 'true') for (const id of ids) { await env.DB.prepare("UPDATE sources SET queue_status='coding' WHERE id=?").bind(id).run(); const job: any = { job: 'code', id }; await track(env, job, '/', user); await env.JOBS!.send(job); }
+  if ((env as any).AUTO_CODE === 'true') for (const id of ids) { if (!aiReady(await withAI(env, { job: 'code', id }))) continue; await env.DB.prepare("UPDATE sources SET queue_status='coding' WHERE id=?").bind(id).run(); const job: any = { job: 'code', id }; await track(env, job, '/', user); await env.JOBS!.send(job); }
   const cases = await D.listCases(env);
   return uploadForm(env.ORG_NAME || 'Evidence Desk', ids.length > 1 ? `${ids.length} sources are in the queue.` : 'It is in the queue.', cases, caseId || null);
 }
@@ -776,8 +793,8 @@ function helpPage(org: string, twoPerson: boolean) {
 <div class="card"><h2 style="margin-top:0">Staying safe</h2><ul>
 <li>Don't send sensitive testimonies to an outside AI service. For real casework, use an open-source model on a server your organisation controls.</li>
 <li>Before a source goes to the AI, a pre-check reads it for text written to give orders to an AI. A source that passes shows “Pre-check passed”. One that doesn't is held, and an administrator reads the passage and decides. It is a first look and can miss things: the review of every draft by a person stays the real safeguard.</li>
-<li>The button next to it shows which AI is in use. An organisation can set up two: a powerful one for public and training material, and a secure one for sensitive material. An administrator switches between them, and every switch is in the activity log.</li>
-<li>The kill switch at the top right deletes everything in this workspace.</li></ul></div>
+<li>An organisation can set up two AIs: a powerful one for public and training material, and a secure one for sensitive material. You choose one for each document when you hand it in, the secure one unless you change it. A case or an analysis that reads several documents uses the secure AI as soon as one of them is sensitive. Every choice is in the activity log.</li>
+<li>The Safety menu at the top right shows the AIs, and holds the kill switch, which deletes everything in this workspace.</li></ul></div>
 <p><a class="btn" href="${site}/methodology/" rel="noopener">Coding methodology</a> <a class="btn ghost" href="${site}/security/" rel="noopener">Security</a> <a class="btn ghost" href="${site}/install/" rel="noopener">Install guide</a></p>`, '/help', org);
 }
 

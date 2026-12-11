@@ -23,6 +23,7 @@ import m0017 from '../migrations/0017_job_progress.sql';
 import m0018 from '../migrations/0018_submissions.sql';
 import m0019 from '../migrations/0019_settings.sql';
 import m0020 from '../migrations/0020_precheck.sql';
+import m0021 from '../migrations/0021_source_ai.sql';
 
 const MIGRATIONS: [string, string][] = [
   ['0001_init', m0001],
@@ -45,6 +46,7 @@ const MIGRATIONS: [string, string][] = [
   ['0018_submissions', m0018],
   ['0019_settings', m0019],
   ['0020_precheck', m0020],
+  ['0021_source_ai', m0021],
 ];
 
 let done = false;

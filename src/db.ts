@@ -434,7 +434,7 @@ export async function getCase(env: Env, id: string) {
   const c = await env.DB.prepare('SELECT * FROM cases WHERE id=?').bind(id).first<any>();
   if (!c) return null;
   const events = await listEvents(env, id);
-  const sources = (await env.DB.prepare(`SELECT id, title, kind, queue_status, created_at, sha256, precheck,
+  const sources = (await env.DB.prepare(`SELECT id, title, kind, queue_status, created_at, sha256, precheck, ai_mode,
        (SELECT b.id FROM batches b WHERE b.source_id=sources.id AND b.status='draft' LIMIT 1) AS draft_batch FROM sources WHERE case_id=?1
      OR id IN (SELECT ev.source_id FROM evidence ev WHERE (ev.target_type='event' AND ev.target_id IN (SELECT event_id FROM case_events WHERE case_id=?1))
        OR (ev.target_type='act' AND ev.target_id IN (SELECT a.id FROM acts a JOIN case_events ce ON ce.event_id=a.event_id WHERE ce.case_id=?1)))
@@ -599,7 +599,7 @@ export const CONSENT: Record<string, string> = {
   internal: 'The person agreed to internal use only',
   none: 'Consent not obtained or not known yet',
 };
-export async function queueSource(env: Env, s: { title: string; url?: string; kind?: string; author_org?: string; text?: string; file?: File; case_id?: string | null; consent?: string; provenance?: string }, who: string) {
+export async function queueSource(env: Env, s: { title: string; url?: string; kind?: string; author_org?: string; text?: string; file?: File; case_id?: string | null; consent?: string; provenance?: string; ai_mode?: string }, who: string) {
   const id = newId('src');
   if (s.url && !/^https?:\/\//i.test(String(s.url).trim())) throw new Error('The link must start with http:// or https://');
   if (!String(s.title || '').trim()) throw new Error('A source needs a title.');
@@ -612,9 +612,9 @@ export async function queueSource(env: Env, s: { title: string; url?: string; ki
     await env.FILES.put(fileKey, buf, { httpMetadata: { contentType: ctype } });
   } else if (s.text) { sha = await sha256hex(String(s.text)); bytes = new TextEncoder().encode(String(s.text)).length; }
   await env.DB.batch([
-    env.DB.prepare('INSERT INTO sources (id,title,kind,author_org,url,text,file_key,content_type,queue_status,created_by,case_id,sha256,bytes,consent,provenance) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-      .bind(id, String(s.title).slice(0, 300), String(s.kind || 'report').slice(0, 40), s.author_org ? String(s.author_org).slice(0, 200) : null, s.url ? String(s.url).trim().slice(0, 2000) : null, s.text ? String(s.text) : null, fileKey, ctype, 'waiting', who, typeof s.case_id === 'string' ? s.case_id : null, sha, bytes, CONSENT[String(s.consent)] ? String(s.consent) : null, s.provenance ? String(s.provenance).slice(0, 1000) : null),
-    env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind(who, who.startsWith('api:') ? 'api' : 'web', 'upload', 'source', id, `${String(s.title).slice(0, 120)}${sha ? ' · sha256 ' + sha : ''}`),
+    env.DB.prepare('INSERT INTO sources (id,title,kind,author_org,url,text,file_key,content_type,queue_status,created_by,case_id,sha256,bytes,consent,provenance,ai_mode) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .bind(id, String(s.title).slice(0, 300), String(s.kind || 'report').slice(0, 40), s.author_org ? String(s.author_org).slice(0, 200) : null, s.url ? String(s.url).trim().slice(0, 2000) : null, s.text ? String(s.text) : null, fileKey, ctype, 'waiting', who, typeof s.case_id === 'string' ? s.case_id : null, sha, bytes, CONSENT[String(s.consent)] ? String(s.consent) : null, s.provenance ? String(s.provenance).slice(0, 1000) : null, s.ai_mode === 'powerful' ? 'powerful' : 'secure'),
+    env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind(who, who.startsWith('api:') ? 'api' : 'web', 'upload', 'source', id, `${String(s.title).slice(0, 120)}${sha ? ' · sha256 ' + sha : ''} · ${s.ai_mode === 'powerful' ? 'powerful AI (public or training material)' : 'secure AI'}`),
   ]);
   return { source_id: id };
 }

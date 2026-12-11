@@ -52,7 +52,7 @@ ${newKey ? `<div class="card" role="status" style="background:var(--accent-bg)">
 <tr><td>Organisation name</td><td>${h(org)}</td></tr>
 <tr><td>Administrators</td><td>${h(env.ADMIN_EMAILS || '')}</td></tr>
 <tr><td>Cloudflare Access check</td><td>${set(env.ACCESS_TEAM_DOMAIN && env.ACCESS_AUD)}</td></tr>
-<tr><td>AI in use</td><td>${(env as any).AI_MODE_NOW === 'secure' ? 'Secure AI' : 'Powerful AI'} · <a href="/admin/ai">both AIs and the switch</a></td></tr>
+<tr><td>AI</td><td>Chosen for each document · <a href="/admin/ai">the two AIs</a></td></tr>
 <tr><td>Main AI: provider, model (AI_PROVIDER, AI_MODEL)</td><td>${h(aiConfig(env, 'powerful').provider)} · ${h(aiConfig(env, 'powerful').model || 'not set')}</td></tr>
 <tr><td>Main AI: address</td><td>${h(aiConfig(env, 'powerful').url || 'not set')}</td></tr>
 <tr><td>Main AI: key (secret AI_API_KEY)</td><td>${set(env.AI_API_KEY || env.ANTHROPIC_API_KEY)}</td></tr>
@@ -85,42 +85,45 @@ ${jobs.length ? `<div style="overflow-x:auto"><table><thead><tr><th>Started</th>
 ${log.length ? `<div style="overflow-x:auto"><table><thead><tr><th>When</th><th>Who</th><th>Action</th><th>On</th><th>Detail</th></tr></thead><tbody>${log.map((l: any) => `<tr><td><span class="hint">${h(l.at)}</span></td><td>${h(l.who)}<br><span class="hint">${h(l.via || '')}</span></td><td>${h(String(l.action).replace(/_/g, ' '))}</td><td>${h(l.entity)}<br><span class="hint">${h(l.entity_id || '')}</span></td><td>${h(String(l.detail || '').slice(0, 300))}</td></tr>`).join('')}</tbody></table></div>` : '<p class="hint">Nothing yet.</p>'}`, '/admin', org);
 }
 
-// The two AIs and the switch between them. Keys are never shown and never stored in the database.
+// The two AIs. Each document says which one may read it; keys are never shown and never stored in the database.
 export async function aiPage(env: Env, org: string, error = '') {
   const m = await aiMode(env);
   const main = aiConfig(env, 'powerful'), sec = aiConfig(env, 'secure');
   const set = (v?: string) => v ? 'set' : 'not set';
-  const col = (c: typeof main, on: boolean) => `<td>${on ? '<span class="badge b-approved">in use</span><br>' : ''}${c.set ? `${h(c.provider)}<br>${h(c.model || 'no model set')}<br>${h(c.host || 'no address set')}<br>key ${set(c.key)}<br>${c.ready ? 'ready' : '<strong>not ready: something is missing</strong>'}` : 'not set up'}</td>`;
-  const form = m.locked ? `<p><strong>This workspace is locked to the secure AI</strong> (the setting AI_LOCK). The main AI is never used, whatever is saved here. To change that, remove AI_LOCK where your settings are kept.</p>`
-    : !m.both ? `<p>Only one AI is set up, so there is nothing to switch. To add the second one, add these where your settings are kept (on Cloudflare: Workers, evidencedesk, Settings, Variables and Secrets):</p>
+  const col = (c: typeof main) => `<td>${c.set ? `${h(c.provider)}<br>${h(c.model || 'no model set')}<br>${h(c.host || 'no address set')}<br>key ${set(c.key)}<br>${c.ready ? 'ready' : '<strong>not ready: something is missing</strong>'}` : 'not set up'}</td>`;
+  const counts = await env.DB.prepare("SELECT sum(CASE WHEN ai_mode='secure' THEN 1 ELSE 0 END) AS s, sum(CASE WHEN ai_mode='powerful' THEN 1 ELSE 0 END) AS p, sum(CASE WHEN ai_mode IS NULL THEN 1 ELSE 0 END) AS o FROM sources").first<any>() || {};
+  const older = Number(counts.o || 0);
+  const box = m.locked ? `<p><strong>This workspace is locked to the secure AI</strong> (the setting AI_LOCK). Every document goes to it, and the choice at hand-in is hidden. To change that, remove AI_LOCK where your settings are kept.</p>`
+    : !m.both ? `<p>Only one AI is set up, so every document goes to it. To add the second one, add these where your settings are kept (on Cloudflare: Workers, evidencedesk, Settings, Variables and Secrets):</p>
 <ul><li><code>SECURE_AI_PROVIDER</code>: <code>custom</code>, or <code>mistral</code>, <code>openai</code>, <code>openrouter</code>, <code>gemini</code>, <code>anthropic</code></li>
 <li><code>SECURE_AI_BASE_URL</code>: the address of the API, for <code>custom</code></li>
 <li><code>SECURE_AI_MODEL</code>: the model name your provider gives you</li>
 <li><code>SECURE_AI_API_KEY</code>, as a <strong>secret</strong>: the key. Add it yourself, and never paste it into a chat or an email.</li></ul>
-<p class="hint">Once both are set up, the secure AI is the one in use until an administrator switches.</p>`
-    : m.mode === 'secure' ? `<form method="post" action="/admin/ai"><input type="hidden" name="mode" value="powerful">
-<p><strong>Switch to the powerful AI.</strong> From then on, every source that is coded, checked, analysed or drafted is sent to <strong>${h(main.provider)}</strong> (${h(main.host)}), under that provider's terms. That includes sources already in this workspace when someone runs a job on them.</p>
-<label style="display:flex;gap:8px;align-items:flex-start"><input type="checkbox" name="understood" value="1" style="width:auto;margin-top:5px" required> <span>This workspace holds only public or training material, or my organisation has decided this provider may receive what it holds.</span></label>
-<p style="margin-top:14px"><button class="btn">Switch to the powerful AI</button> <a href="/" class="btn ghost">Cancel</a></p></form>`
-    : `<form method="post" action="/admin/ai"><input type="hidden" name="mode" value="secure">
-<p><strong>Switch to the secure AI.</strong> From then on, everything is sent to <strong>${h(sec.provider)}</strong> (${h(sec.host)}) only. What was already sent to the powerful AI stays with that provider under its terms.</p>
-<p><button class="btn">Switch to the secure AI</button> <a href="/" class="btn ghost">Cancel</a></p></form>`;
-  return page('The AI in use', `
+<p class="hint">Once both are set up, everyone chooses an AI for each document they hand in, with the secure AI selected unless they change it.</p>`
+    : `<p><strong>${Number(counts.s || 0)}</strong> document(s) set to the secure AI, <strong>${Number(counts.p || 0)}</strong> to the powerful AI.</p>
+${older ? `<p><strong>${older} older document(s)</strong> were handed in before this choice existed. They go to the <strong>${m.mode}</strong> AI.</p>
+${m.mode === 'secure' ? `<form method="post" action="/admin/ai"><input type="hidden" name="mode" value="powerful">
+<label style="display:flex;gap:8px;align-items:flex-start"><input type="checkbox" name="understood" value="1" style="width:auto;margin-top:5px" required> <span>These ${older} older documents are public or training material.</span></label>
+<p style="margin-top:10px"><button class="btn ghost">Send the older documents to the powerful AI</button></p></form>`
+    : `<form method="post" action="/admin/ai"><input type="hidden" name="mode" value="secure"><button class="btn ghost">Send the older documents to the secure AI</button></form>`}` : ''}`;
+  return page('The two AIs', `
 <p class="hint"><a href="/">Home</a> / <a href="/admin">Admin</a> / AI</p>
-<h1>The AI in use</h1>
-<p class="sub">Two AIs, each with its own key. A powerful one for public and training material, and a secure one for sensitive material.</p>
+<h1>The two AIs</h1>
+<p class="sub">A powerful AI for public and training material, and a secure one for sensitive material. Each has its own key.</p>
 ${error ? `<p role="alert" style="color:#b42318;font-weight:700">${h(error)}</p>` : ''}
 <table><thead><tr><th></th><th>Powerful AI (main)</th><th>Secure AI</th></tr></thead><tbody>
-<tr><th scope="row">Set up</th>${col(main, m.mode === 'powerful')}${col(sec, m.mode === 'secure')}</tr>
+<tr><th scope="row">Set up</th>${col(main)}${col(sec)}</tr>
 </tbody></table>
-<div class="card" style="margin-top:16px">${form}</div>
-<h2>What the switch does and doesn't do</h2>
+<div class="card" style="margin-top:16px">${box}</div>
+<h2>How the choice works</h2>
 <ul>
-<li><strong>It decides where the next job goes.</strong> A job waiting in line uses the AI in use when it starts. A job already running finishes with the AI it started with.</li>
-<li><strong>Every draft records which AI wrote it</strong>, and every switch is written to the activity log with the name of the person who made it.</li>
+<li><strong>Each document chooses at hand-in.</strong> The secure AI is selected unless the person picks the powerful one, which confirms the document is public material or for training. Anyone can change it later from the queue or the case page.</li>
+<li><strong>Anything that reads several documents plays safe.</strong> A case narrative, a legal analysis, a submission or a grouping uses the secure AI as soon as one document behind it is set to secure. Coding a document in a case does the same, because the AI sees the case's events.</li>
+<li><strong>A job waiting in line follows a change made since.</strong> A job already running finishes with the AI it started with.</li>
+<li><strong>Every draft records which AI wrote it</strong>, and every choice and change is in the activity log with the person's name.</li>
 <li><strong>“Secure” is your organisation's judgement.</strong> The app can't check who runs that AI or what they keep. It only sends your material to the address you set.</li>
 <li><strong>It can't call back what was already sent.</strong> Text sent to an AI stays with that provider under its terms.</li>
-<li><strong>To rule out mistakes</strong> in a workspace for sensitive casework, set <code>AI_LOCK</code> to <code>secure</code>. The switch then disappears and the main AI is never used.</li>
+<li><strong>To rule out mistakes</strong> in a workspace for sensitive casework, set <code>AI_LOCK</code> to <code>secure</code>. The choice then disappears and the main AI is never used.</li>
 </ul>`, '/admin', org);
 }
 
@@ -175,18 +178,18 @@ export async function adminPost(req: Request, env: Env, u: User, p: string, org:
     return Response.redirect(new URL('/?msg=wiped', req.url).toString(), 303);
   }
   if (p === '/admin/ai') {
+    // The AI for documents handed in before each one had its own choice
     const f = await req.formData();
     const m = await aiMode(env);
     const to = f.get('mode') === 'powerful' ? 'powerful' : 'secure';
     if (m.locked) return aiPage(env, org, 'Nothing was changed. This workspace is locked to the secure AI.');
     if (!m.both) return aiPage(env, org, 'Nothing was changed. Only one AI is set up.');
-    if (to === 'powerful' && f.get('understood') !== '1') return aiPage(env, org, 'Nothing was changed. Tick the box to confirm what this workspace holds.');
-    if (!aiConfig(env, to).ready) return aiPage(env, org, `Nothing was changed. The ${to} AI is not ready: its key, model or address is missing.`);
+    if (to === 'powerful' && f.get('understood') !== '1') return aiPage(env, org, 'Nothing was changed. Tick the box to confirm what the older documents are.');
     await env.DB.batch([
       env.DB.prepare("INSERT INTO settings (key,value,updated_by) VALUES ('ai_mode',?1,?2) ON CONFLICT(key) DO UPDATE SET value=?1, updated_by=?2, updated_at=datetime('now')").bind(to, u.email),
-      env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind(u.email, 'web', 'ai_mode', 'workspace', to, `AI in use switched from ${m.mode} to ${to} (${aiConfig(env, to).label})`),
+      env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind(u.email, 'web', 'ai_mode', 'workspace', to, `Older documents (handed in before the choice per document) set to the ${to} AI`),
     ]);
-    return Response.redirect(new URL('/?msg=aimode', req.url).toString(), 303);
+    return Response.redirect(new URL('/admin/ai', req.url).toString(), 303);
   }
   if (p === '/admin/keys') {
     const f = await req.formData();

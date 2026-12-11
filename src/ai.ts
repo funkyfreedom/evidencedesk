@@ -21,9 +21,9 @@ export interface AIEnv extends Env {
   AI_PROVIDER?: string; AI_API_KEY?: string; AI_MODEL?: string; AI_BASE_URL?: string; AI_MAX_TOKENS?: string;
   AI_STREAM?: string; AI_SPLIT?: string; // 'off' turns off live progress, or reading long sources in parts
   ANTHROPIC_API_KEY?: string; CODER_MODEL?: string; // older setting names, still read
-  // A second AI for sensitive material, with its own key. An administrator switches between the two inside the app.
+  // A second AI for sensitive material, with its own key. Each document says which of the two may read it.
   SECURE_AI_PROVIDER?: string; SECURE_AI_API_KEY?: string; SECURE_AI_MODEL?: string; SECURE_AI_BASE_URL?: string;
-  AI_LOCK?: string;      // 'secure': only the secure AI is ever used, and the switch is off
+  AI_LOCK?: string;      // 'secure': only the secure AI is ever used, and the choice is hidden
   AI_MODE_NOW?: AIMode;  // set per request by withAI, never by hand
 }
 
@@ -57,8 +57,10 @@ export function aiConfig(env: AIEnv, mode: AIMode = env.AI_MODE_NOW === 'secure'
   return { mode, pre: s.pre, provider, style: preset.style, url, host, model, key: s.key, ready, set, label: `${provider}:${model || 'no model set'}` };
 }
 
-// Which AI is in use. With one AI set up there is nothing to choose. With two, the choice saved by an
-// administrator decides, and until one is saved the secure AI is used.
+// Which AIs this workspace has. With one AI set up there is nothing to choose: it is used for everything.
+// With two, each source says which one may read it, and a job that reads several sources uses the
+// secure AI as soon as one of them is sensitive. 'mode' is the default for sources handed in before
+// that choice existed: the workspace's old setting, secure unless an administrator had switched.
 export async function aiMode(env: AIEnv): Promise<{ mode: AIMode; both: boolean; locked: boolean }> {
   const locked = (env.AI_LOCK || '').toLowerCase().trim() === 'secure';
   if (locked) return { mode: 'secure', both: false, locked };
@@ -68,11 +70,47 @@ export async function aiMode(env: AIEnv): Promise<{ mode: AIMode; both: boolean;
   const row = await env.DB.prepare("SELECT value FROM settings WHERE key='ai_mode'").first<{ value: string }>();
   return { mode: row?.value === 'powerful' ? 'powerful' : 'secure', both: true, locked };
 }
-// The same settings, with the AI in use filled in. Everything that talks to the AI is given this.
-export async function withAI<T extends AIEnv>(env: T): Promise<T> {
-  const { mode } = await aiMode(env);
+
+// The sources a job reads, as SQL that lists their ids (?1 is the job's id). A case or an event brings in
+// every source behind it, and coding a source brings in its case, because the AI sees the case's events.
+const EVENT_SOURCES = `SELECT source_id FROM evidence WHERE target_id=?1
+  OR target_id IN (SELECT id FROM acts WHERE event_id=?1)
+  OR target_id IN (SELECT p.id FROM participations p JOIN acts a ON a.id=p.act_id WHERE a.event_id=?1)
+  UNION SELECT b.source_id FROM events e JOIN batches b ON b.id=e.batch_id WHERE e.id=?1
+  UNION SELECT s.id FROM sources s JOIN case_events ce ON ce.case_id=s.case_id WHERE ce.event_id=?1`;
+const CASE_SOURCES = `SELECT id FROM sources WHERE case_id=?1
+  UNION SELECT ev.source_id FROM evidence ev WHERE ev.target_id IN (SELECT event_id FROM case_events WHERE case_id=?1)
+  OR ev.target_id IN (SELECT a.id FROM acts a JOIN case_events ce ON ce.event_id=a.event_id WHERE ce.case_id=?1)
+  OR ev.target_id IN (SELECT p.id FROM participations p JOIN acts a ON a.id=p.act_id JOIN case_events ce ON ce.event_id=a.event_id WHERE ce.case_id=?1)
+  UNION SELECT b.source_id FROM events e JOIN batches b ON b.id=e.batch_id JOIN case_events ce ON ce.event_id=e.id WHERE ce.case_id=?1`;
+const SOURCE_AND_CASE = `SELECT ?1 UNION SELECT id FROM sources WHERE case_id IS NOT NULL AND case_id=(SELECT case_id FROM sources WHERE id=?1)
+  UNION SELECT ev.source_id FROM evidence ev JOIN case_events ce ON ce.event_id=ev.target_id WHERE ce.case_id=(SELECT case_id FROM sources WHERE id=?1)`;
+const JOB_SOURCES: Record<string, string> = {
+  code: SOURCE_AND_CASE, recheck: 'SELECT ?1',
+  review: EVENT_SOURCES, narrative: EVENT_SOURCES, legal: EVENT_SOURCES,
+  case_legal: CASE_SOURCES, case_narrative: CASE_SOURCES, submission: CASE_SOURCES,
+  suggest_cases: 'SELECT id FROM sources',   // grouping looks across the whole workspace
+};
+
+// The AI a job uses. Read when the job starts, so a source moved to the other AI while it waits is respected.
+export async function jobMode(env: AIEnv, j: { job: string; id?: string }): Promise<AIMode> {
+  const m = await aiMode(env);
+  if (!m.both) return m.mode;
+  const list = JOB_SOURCES[j.job];
+  if (!list) return 'secure';                                        // a kind of job we don't know: the safe choice
+  const row = await env.DB.prepare(`SELECT
+      sum(CASE WHEN coalesce(ai_mode, ?2)='secure' THEN 1 ELSE 0 END) AS sec, count(*) AS n
+    FROM sources WHERE id IN (${list})`).bind(String(j.id || ''), m.mode).first<{ sec: number; n: number }>();
+  if (!row || !row.n) return m.mode;
+  return row.sec ? 'secure' : 'powerful';
+}
+// The same settings, with the AI for this job filled in. Everything that talks to the AI is given this.
+export async function withAI<T extends AIEnv>(env: T, j?: { job: string; id?: string }): Promise<T> {
+  const mode = j ? await jobMode(env, j) : (await aiMode(env)).mode;
   return Object.assign(Object.create(env), { AI_MODE_NOW: mode }) as T;
 }
+// The AI a source is set to, in words the page can show.
+export const sourceMode = (s: { ai_mode?: string | null }, fallback: AIMode): AIMode => s.ai_mode === 'powerful' ? 'powerful' : s.ai_mode === 'secure' ? 'secure' : fallback;
 
 export const aiReady = (env: AIEnv) => aiConfig(env).ready;
 
@@ -448,7 +486,7 @@ export async function codeSource(env: AIEnv, sourceId: string, note?: Note) {
     throw new PermanentError(e.message);
   }
   // The pre-check: a first look for text that tries to give orders to an AI. A flagged source is held
-  // here, before anything is sent to the AI in use, until an administrator has read it.
+  // here, before anything is sent to the AI, until an administrator has read it.
   {
     let seen = text || long;
     if (!seen && s.file_key) seen = ((await (await env.FILES.get(`text/${s.id}.txt`))?.text()) || '').replace(/\n\f\n/g, '\n\n');
