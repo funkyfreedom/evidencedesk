@@ -100,7 +100,7 @@ nav.bottom{display:none}
  nav.bottom{display:flex;position:fixed;bottom:0;left:0;right:0;z-index:6;background:#fff;border-top:1px solid var(--line);justify-content:space-around;padding:6px 0 calc(6px + env(safe-area-inset-bottom))}
  nav.bottom a{display:flex;flex-direction:column;align-items:center;font-size:12px;color:var(--muted);text-decoration:none;min-width:60px;padding:4px}
  nav.bottom a span{font-size:20px;line-height:1.1}nav.bottom a[aria-current=page]{color:var(--accent);font-weight:700}
- main table{display:block;overflow-x:auto;max-width:100%}th,td{padding:8px;min-width:84px}td:first-child,th:first-child{min-width:150px}main .card table td,main .card table th{min-width:0}
+ main table{display:block;overflow-x:auto;max-width:100%;position:relative}th,td{padding:8px;min-width:84px}td:first-child,th:first-child{min-width:150px}main .card table td,main .card table th{min-width:0}
 }
 .casetabs a[aria-current=true]{background:var(--brand);color:#fff}.tabpane[hidden]{display:none}.tabpane>h2:first-child{margin-top:18px}
 .next{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:18px 0 8px}.next a.step{display:flex;gap:12px;align-items:flex-start;padding:16px;border:1px solid var(--line);border-radius:12px;background:#fff;text-decoration:none;color:var(--ink,#14202e)}
