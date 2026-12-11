@@ -347,34 +347,39 @@ async function home(env: Env, org: string, msg?: string | null, admin = false) {
   const s = await D.stats(env);
   // A job that crashed (for example out of memory) never reports back: after 20 minutes, show it as failed.
   await env.DB.prepare("UPDATE sources SET queue_status='coded' WHERE queue_status IN ('coding','failed') AND id IN (SELECT source_id FROM batches)").run();
-  await env.DB.prepare("UPDATE sources SET queue_status='failed', notes=coalesce(notes,'') || '\nCoding stopped without finishing. The file may be too big. Try a smaller file, or Code now to retry.' WHERE queue_status='coding' AND (queue_started IS NULL OR queue_started < datetime('now','-20 minutes'))").run();
+  await env.DB.prepare("UPDATE sources SET queue_status='failed', notes=coalesce(notes,'') || '\nCoding stopped without finishing. The file may be too big. Try a smaller file, or ask the AI to read it again.' WHERE queue_status='coding' AND (queue_started IS NULL OR queue_started < datetime('now','-20 minutes'))").run();
   const queue = (await env.DB.prepare("SELECT id,title,url,file_key,created_by,created_at,queue_status,notes,precheck,ai_mode FROM sources WHERE queue_status IN ('waiting','coding','failed','stopped','held') ORDER BY created_at").all()).results as any[];
   const drafts = await D.listBatches(env, 'draft') as any[];
   const cases = await D.listCases(env);
   const events = (await D.listEvents(env) as any[]).slice(0, 6);
   return page('Home', `
-${notice(msg)}<h1>${h(org)}</h1><p class="sub">Hand in testimonies and reports, check what is missing, and see who did what to whom.</p>
-<div class="grid">
- <div class="stat"><b>${s.events}</b><span>Events</span></div><div class="stat"><b>${s.acts}</b><span>Acts</span></div>
- <div class="stat"><b>${s.actors}</b><span>People and groups</span></div><div class="stat"><b>${s.sources}</b><span>Sources</span></div>
+${notice(msg)}<h1>${h(org)}</h1><p class="sub">Hand in your documents. The AI turns them into events: who did what to whom. You check its drafts, then read the case.</p>
+<div class="next noprint">
+ <a class="step${!drafts.length ? ' go' : ''}" href="/upload"><span class="num">1</span><span><strong>Hand in a document</strong><span class="d">A testimony, report or transcript, as it is.${queue.length ? ` ${queue.length} waiting for the AI, below.` : ''}</span></span></a>
+ <a class="step${drafts.length ? ' go' : ''}" href="${drafts.length ? `/batches/${drafts[0].id}` : '#review'}"><span class="num">2</span><span><strong>Check the AI's drafts</strong><span class="d">${drafts.length ? `${drafts.length} draft${drafts.length > 1 ? 's' : ''} waiting for you.` : 'Nothing waiting right now.'}</span></span></a>
+ <a class="step" href="/cases"><span class="num">3</span><span><strong>Open your cases</strong><span class="d">${cases.length ? `${cases.length} case${cases.length > 1 ? 's' : ''}: the map, the timeline, the narrative, the legal analysis.` : 'The map, the timeline, the narrative, the legal analysis.'}</span></span></a>
 </div>
+${!s.sources && admin ? `<form method="post" action="/admin/examples" class="card"><strong>New here?</strong> Load two public example cases to see how it works (Human Rights Watch on Goma, and an African Commission decision). <p><button class="btn">Load the examples</button></p></form>` : ''}
+<h2 id="review">Drafts to check (${drafts.length})</h2>
+${drafts.length ? drafts.map(b => `<div class="card"><div class="row"><strong><a href="/batches/${b.id}">${h(b.source_title)}</a></strong>${badge('draft')}<a class="btn" href="/batches/${b.id}" style="margin-left:auto">Check it</a></div><p class="hint">Read by ${h(b.created_by)} via ${h(b.via)} · ${h(b.created_at)}</p></div>`).join('') : '<p class="hint">Nothing to check. When the AI has read a document, its draft shows here.</p>'}
+<h2>Handed in, waiting for the AI (${queue.length})</h2>
+${queue.length ? `<table><thead><tr><th>Document</th><th>Handed in</th><th>Next step</th></tr></thead><tbody>${queue.map(q => `<tr><td>${h(q.title)}${aiTag(q) ? `<br>${aiTag(q)}` : ''}${safeUrl(q.url) ? `<br><a href="${h(safeUrl(q.url))}" rel="noopener noreferrer">${h(q.url)}</a>` : (q.url ? `<br>${h(q.url)}` : '')}${q.file_key ? `<br><a href="/files/${encodeURIComponent(q.file_key)}">Uploaded file</a>` : ''}</td><td>${h(q.created_by)}<br><span class="hint">${h(q.created_at)}</span></td><td>${q.queue_status === 'held' ? heldNotice(q, admin) : q.queue_status === 'coding' ? `<span class="badge b-draft">The AI is reading it…</span><span class="hint" style="display:block;margin:4px 0">Long reports take 5 to 10 minutes. Reload to check.</span><form method="post" action="/queue/${q.id}/stop" style="display:inline"><button class="btn ghost">Stop</button></form>` : `${q.queue_status === 'stopped' ? '<span class="badge">stopped</span> ' : ''}${q.queue_status === 'failed' ? `<span class="badge b-rejected">failed</span> ${q.notes ? `<span class="hint" style="display:block;margin:4px 0">${h(String(q.notes).trim().split('\n').pop()!.replace(/^Coding failed: /, ''))}</span>` : ''}` : ''}<form method="post" action="/queue/${q.id}/code" style="display:inline"><button class="btn">Let the AI read it</button></form>`}${admin ? delForm(q.id) : ''}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">Nothing waiting. <a href="/upload">Hand in a document</a>.</p>'}
 <h2>Cases</h2>
-${cases.length ? `<table><thead><tr><th>Case</th><th>Events</th><th>Sources</th></tr></thead><tbody>${cases.slice(0, 8).map((c: any) => `<tr><td><a href="/cases/${c.id}">${h(c.title)}</a></td><td>${c.events}</td><td>${c.sources}</td></tr>`).join('')}</tbody></table><p><a href="/cases">All cases</a> · <a href="/cases#new">Start a new case</a></p>` : `<div class="card"><strong>Start with a case.</strong> A case is one investigation or dossier. Create it, hand in your sources for it, and the AI codes them into events. <p style="margin-top:10px"><a class="btn" href="/cases#new">Start a case</a></p></div>`}
-<h2>Waiting for review (${drafts.length})</h2>
-${drafts.length ? drafts.map(b => `<div class="card"><div class="row"><strong><a href="/batches/${b.id}">${h(b.source_title)}</a></strong>${badge('draft')}</div><p class="hint">Coded by ${h(b.created_by)} via ${h(b.via)} · ${h(b.created_at)}</p></div>`).join('') : '<p class="hint">Nothing to review.</p>'}
-<h2>Handed in, waiting to be coded (${queue.length})</h2>
-${queue.length ? `<table><thead><tr><th>Source</th><th>Handed in</th><th>Status</th></tr></thead><tbody>${queue.map(q => `<tr><td>${h(q.title)}${aiTag(q) ? `<br>${aiTag(q)}` : ''}${safeUrl(q.url) ? `<br><a href="${h(safeUrl(q.url))}" rel="noopener noreferrer">${h(q.url)}</a>` : (q.url ? `<br>${h(q.url)}` : '')}${q.file_key ? `<br><a href="/files/${encodeURIComponent(q.file_key)}">Uploaded file</a>` : ''}</td><td>${h(q.created_by)}<br><span class="hint">${h(q.created_at)}</span></td><td>${q.queue_status === 'held' ? heldNotice(q, admin) : q.queue_status === 'coding' ? `<span class="badge b-draft">The AI is coding…</span><span class="hint" style="display:block;margin:4px 0">Long reports take 5 to 10 minutes. Reload to check.</span><form method="post" action="/queue/${q.id}/stop" style="display:inline"><button class="btn ghost">Stop</button></form>` : `${q.queue_status === 'stopped' ? '<span class="badge">stopped</span> ' : ''}${q.queue_status === 'failed' ? `<span class="badge b-rejected">failed</span> ${q.notes ? `<span class="hint" style="display:block;margin:4px 0">${h(String(q.notes).trim().split('\n').pop()!.replace(/^Coding failed: /, ''))}</span>` : ''}` : ''}<form method="post" action="/queue/${q.id}/code" style="display:inline"><button class="btn ghost">Code now</button></form>`}${admin ? delForm(q.id) : ''}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">Queue is empty. <a href="/upload">Hand in a source</a>.</p>'}
+${cases.length ? `<table><thead><tr><th>Case</th><th>Events</th><th>Documents</th></tr></thead><tbody>${cases.slice(0, 8).map((c: any) => `<tr><td><a href="/cases/${c.id}">${h(c.title)}</a></td><td>${c.events}</td><td>${c.sources}</td></tr>`).join('')}</tbody></table><p><a href="/cases">All cases</a> · <a href="/cases#new">Start a new case</a></p>` : `<div class="card"><strong>Start with a case.</strong> A case is one investigation or dossier. Create it, hand in your sources for it, and the AI codes them into events. <p style="margin-top:10px"><a class="btn" href="/cases#new">Start a case</a></p></div>`}
 <h2>Recent events</h2>${eventsTable(events)}
-${!s.sources && admin ? `<form method="post" action="/admin/examples" class="card"><strong>Empty workspace.</strong> Load two public example cases to see how it works (Human Rights Watch on Goma, and an African Commission decision). <p><button class="btn">Load the examples</button></p></form>` : ''}`, '/', org);
+<div class="grid small" style="margin-top:22px">
+ <div class="stat"><b>${s.events}</b><span>Events</span></div><div class="stat"><b>${s.acts}</b><span>Acts</span></div>
+ <div class="stat"><b>${s.actors}</b><span>People and groups</span></div><div class="stat"><b>${s.sources}</b><span>Documents</span></div>
+</div>`, '/', org);
 }
 
 function eventsTable(events: any[], opts: { removeFrom?: string } = {}) {
   if (!events.length) return '<p class="hint">No events yet.</p>';
-  return `<table><thead><tr><th>Event</th><th>When</th><th>Acts</th><th>Sources</th><th>Cases</th><th>Court readiness</th>${opts.removeFrom ? '<th><span class="sr">Remove</span></th>' : ''}</tr></thead><tbody>${events.map(e =>
+  return `<table><thead><tr><th>Event</th><th>When</th><th>Acts</th><th>Sources</th><th>Cases</th><th title="From the AI's check of what a court would still need: ready, partial or weak">Ready for court?</th>${opts.removeFrom ? '<th><span class="sr">Remove</span></th>' : ''}</tr></thead><tbody>${events.map(e =>
     `<tr><td><a href="/events/${e.id}">${h(e.title)}</a>${e.place_name ? `<br><span class="hint">${h(e.place_name)}</span>` : ''} ${e.status === 'draft' ? badge('draft') : ''}</td><td>${h(e.date_text || e.date_start || '')}</td><td>${e.acts}</td>
 <td>${e.sources?.length ? `<span class="hint">${e.sources.length}:</span> ${e.sources.map((x: any) => h(x.title)).join('<br>')}` : '<span class="hint">none</span>'}</td>
 <td>${e.cases?.length ? chips(e.cases, '/cases/') : '<span class="hint">none</span>'}</td>
-<td>${e.readiness ? badge(e.readiness) : '<span class="hint">not reviewed</span>'}</td>${opts.removeFrom ? `<td><form method="post" action="/events/${e.id}/cases"><input type="hidden" name="case_id" value="${opts.removeFrom}"><input type="hidden" name="remove" value="1"><input type="hidden" name="back" value="/cases/${opts.removeFrom}"><button class="btn ghost" aria-label="Remove ${h(e.title)} from this case">Remove</button></form></td>` : ''}</tr>`).join('')}</tbody></table>`;
+<td>${e.readiness ? badge(e.readiness) : '<span class="hint">not checked yet</span>'}</td>${opts.removeFrom ? `<td><form method="post" action="/events/${e.id}/cases"><input type="hidden" name="case_id" value="${opts.removeFrom}"><input type="hidden" name="remove" value="1"><input type="hidden" name="back" value="/cases/${opts.removeFrom}"><button class="btn ghost" aria-label="Remove ${h(e.title)} from this case">Remove</button></form></td>` : ''}</tr>`).join('')}</tbody></table>`;
 }
 
 const caseSelect = (cases: any[], selected?: string | null, none = 'No case') => `<select name="case_id" id="case_id" onchange="var n=document.getElementById('newcase');if(n)n.hidden=this.value!=='__new'"><option value="">${none}</option>${cases.map(c => `<option value="${c.id}"${c.id === selected ? ' selected' : ''}>${h(c.title)}</option>`).join('')}<option value="__new">New case…</option></select><div id="newcase" hidden><label for="new_case">Name of the new case</label><input id="new_case" name="new_case" placeholder="e.g. Goma, February 2025"></div>`;
@@ -489,14 +494,14 @@ async function casesList(env: Env, org: string, msg?: string | null) {
   const loose = (await D.listEvents(env, 'none') as any[]).length;
   const unsorted = await D.unsortedSources(env);
   const pending = await D.pendingCaseSuggestion(env);
-  return page('Cases', `${notice(msg)}<h1>Cases</h1><p class="sub">A case is one investigation, dossier or litigation file. Hand your sources in to a case, and the AI codes them into the events inside it. An event can also sit in more than one case.</p>
-<div class="card noprint" style="border-color:var(--accent)"><h2 style="margin-top:0">Let the AI organise your events into cases</h2>
+  return page('Cases', `${notice(msg)}<h1>Cases</h1><p class="sub">A case is one investigation or dossier. Open one to see its events, map, timeline, narrative and legal analysis.</p>
+<p><a class="btn" href="#new">Start a new case</a></p>
+${cases.length ? `<table><thead><tr><th>Case</th><th>Events</th><th>Documents</th><th>Period</th></tr></thead><tbody>${cases.map(c => `<tr><td><a href="/cases/${c.id}">${h(c.title)}</a>${c.description || c.country ? `<br><span class="hint">${h([c.country, c.description].filter(Boolean).join(' · '))}</span>` : ''}</td><td>${c.events}</td><td>${c.sources}</td><td>${h(c.period || [c.first_date, c.last_date].filter(Boolean).filter((v: string, i: number, a: string[]) => a.indexOf(v) === i).join(' to '))}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No cases yet.</p>'}
+<div class="card noprint" style="margin-top:22px"><h2 style="margin-top:0">Let the AI organise your events into cases</h2>
 <p style="margin:0 0 8px">It reads your approved events and proposes how to group them: by place, period, perpetrators, victims or pattern, each with a title. You check the proposal and change it before anything is filed.</p>
 ${pending ? `<div class="card" role="status" style="background:var(--accent-bg)"><strong>A grouping proposal is waiting.</strong> <a href="/cases/suggest">Review it</a></div>` : ''}
 <form method="post" action="/cases/suggest" class="row noprint" style="margin:10px 0">${loose ? `<button class="btn" name="scope" value="unsorted">Group the ${loose} unsorted event${loose > 1 ? 's' : ''} with the AI</button>` : ''}<button class="btn ghost" name="scope" value="all">Re-check all events</button><span class="hint">The AI proposes cases by place, period, perpetrators and victims. You approve before anything changes.</span></form>
 </div>
-<p><a class="btn" href="#new">Start a new case</a></p>
-${cases.length ? `<table><thead><tr><th>Case</th><th>Events</th><th>Sources</th><th>Period</th></tr></thead><tbody>${cases.map(c => `<tr><td><a href="/cases/${c.id}">${h(c.title)}</a>${c.description || c.country ? `<br><span class="hint">${h([c.country, c.description].filter(Boolean).join(' · '))}</span>` : ''}</td><td>${c.events}</td><td>${c.sources}</td><td>${h(c.period || [c.first_date, c.last_date].filter(Boolean).filter((v: string, i: number, a: string[]) => a.indexOf(v) === i).join(' to '))}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No cases yet.</p>'}
 <h2 id="unsorted">Unsorted</h2>
 <p class="hint">Sources handed in without a case, and events that are in no case yet. File them when you know where they belong.</p>
 ${loose ? `<p><a href="/events?case=none">${loose} event${loose > 1 ? 's' : ''} in no case</a></p>` : ''}
@@ -551,16 +556,16 @@ async function caseGroupPage(env: Env, id: string, org: string, admin = false, m
     .sort((a: any, b: any) => (a.date_start ? 0 : 1) - (b.date_start ? 0 : 1) || String(a.date_start || '').localeCompare(String(b.date_start || '')));
   const checks = files.flatMap((f: any) => f.checks.map((k: any) => ({ ...k, act: `${f.event.title}${k.act ? ': ' + k.act : ''}` })));
   const nActs = acts.length;
-  const tabs = [['sources', 'Sources'], ['events', 'Events'], ['map', 'Map'], ['timeline', 'Timeline'], ['narrative', 'Narrative'], ['gaps', "What's missing"], ['legal', 'Legal analysis']];
+  const tabs = [['events', 'Events'], ['sources', 'Documents'], ['map', 'Map'], ['timeline', 'Timeline'], ['narrative', 'Narrative'], ['gaps', "What's missing"], ['legal', 'Legal analysis']];
   return page(c.title, `${notice(msg)}<p class="hint noprint"><a href="/cases">Cases</a> / ${h(c.title)}</p>
 <h1>${h(c.title)}</h1>
 ${c.description || c.country || c.period ? `<p class="sub">${h([c.description, c.country, c.period].filter(Boolean).join(' · '))}</p>` : ''}
-<div class="grid"><div class="stat"><b>${events.length}</b><span>Events</span></div><div class="stat"><b>${nActs}</b><span>Acts</span></div><div class="stat"><b>${people.length}</b><span>People and groups</span></div><div class="stat"><b>${sources.length}</b><span>Sources</span></div></div>
-<nav class="casetabs noprint" aria-label="This case">${tabs.map(([k, l]) => `<a href="#${k}">${l}</a>`).join('')}<a href="javascript:print()">Print</a><a href="/cases/${c.id}/submission">Draft submission</a><a href="/cases/${c.id}/export">Export (ZIP)</a></nav>
-<p class="hint noprint"><strong>Draft submission</strong> turns this case into a document for the African Commission, the UN Human Rights Committee or your lawyer, as a Word file. The export is one ZIP with the approved record, the original sources and their fingerprints, and the activity log for this case, ready to hand to a lawyer.</p>
+<p class="hint">${events.length} event${events.length === 1 ? '' : 's'} · ${nActs} act${nActs === 1 ? '' : 's'} · ${people.length} people and groups · ${sources.length} document${sources.length === 1 ? '' : 's'}</p>
+<p class="row noprint"><a class="btn" href="/upload?case=${c.id}">Hand in documents for this case</a><a class="btn ghost" href="/cases/${c.id}/submission" title="A Word document for the African Commission, the UN Human Rights Committee or your lawyer">Draft a submission</a><a class="btn ghost" href="/cases/${c.id}/export" title="One ZIP with the approved record, the originals, their fingerprints and the activity log">Export for a lawyer (ZIP)</a></p>
+<nav class="casetabs noprint" aria-label="This case">${tabs.map(([k, l]) => `<a href="#${k}">${l}</a>`).join('')}<a href="javascript:print()">Print</a></nav>
 
-<h2 id="sources">Sources</h2>
-<p class="row noprint"><a class="btn" href="/upload?case=${c.id}">Hand in sources for this case</a><span class="hint">Several at once is fine. The AI adds new accounts to the events already here, so 5 testimonies about one massacre stay one event.</span></p>
+<h2 id="sources">Documents</h2>
+<p class="row noprint"><span class="hint">Several at once is fine. The AI adds new accounts to the events already here, so 5 testimonies about one massacre stay one event.</span></p>
 ${sources.length ? `<table><thead><tr><th>Source</th><th>Type</th><th>Handed in</th><th>Status</th></tr></thead><tbody>${sources.map((s: any) => `<tr><td>${h(s.title)}<br>${aiTag(s)}</td><td>${h(String(s.kind || '').replace(/_/g, ' '))}</td><td><span class="hint">${h(s.created_at)}</span><br><a class="hint" href="/sources/${s.id}/integrity">Integrity check</a></td><td>${s.draft_batch ? `<a href="/batches/${s.draft_batch}">${badge('draft')} Review it</a>` : s.queue_status === 'held' ? '' : badge(s.queue_status || 'coded')} ${precheckBadge(s)}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No sources yet.</p>'}
 
 <h2 id="events">Events</h2>
@@ -603,20 +608,23 @@ ${admin ? `<details class="noprint" style="margin-top:12px"><summary class="hint
 }
 
 function uploadForm(org: string, done?: string, cases: any[] = [], caseId?: string | null) {
-  return page('Hand in a source', `
-<h1>Hand in a source</h1><p class="sub">A report, press release, written testimony, or the transcript of an oral testimony. It goes into the queue, and the AI codes it into events, acts and people for review.</p>
-${done ? `<div class="card" role="status" style="background:var(--accent-bg)"><strong>Received.</strong> ${h(done)} <a href="/">See the queue</a>.</div>` : ''}
+  return page('Hand in a document', `
+<h1>Hand in a document</h1><p class="sub">A testimony, a report, a press release or a transcript, just as it is. The AI reads it and drafts the events, acts and people. Nothing counts until you approve its draft.</p>
+${done ? `<div class="card" role="status" style="background:var(--accent-bg)"><strong>Received.</strong> ${h(done)} <a href="/">See it on the home page</a>.</div>` : ''}
 <form class="card" method="post" enctype="multipart/form-data">
- <label for="case_id">Case</label>${caseSelect(cases, caseId, 'Unsorted: file it in a case later')}<p class="hint">Hand several testimonies about the same events in to one case: the AI adds each new account to the events already recorded there.</p>
- <label for="title">Title</label><input id="title" name="title" required placeholder="e.g. Testimony of a market trader, Goma">
+ <label for="file">1. The document</label><input id="file" name="file" type="file" multiple accept=".pdf,.doc,.docx,.txt,.jpg,.jpeg,.png,.mp3,.m4a,.mp4" onchange="var t=document.getElementById('title');if(!t.value&&this.files.length)t.value=this.files.length>1?'':this.files[0].name.replace(/\\.[^.]+$/,'').replace(/[_-]+/g,' ')"><p class="hint">One or several files: PDF, Word (.docx), text or image. PDFs up to ${MAX_PDF_MB} MB.</p>
+ <details class="fold" style="margin:4px 0 0"><summary>Or paste the text, or give a link</summary>
+ <label for="text">Text</label><textarea id="text" name="text"></textarea>
+ <label for="url">Link</label><input id="url" name="url" type="url" placeholder="https://"></details>
+ <label for="title">2. Title</label><input id="title" name="title" required placeholder="e.g. Testimony of a market trader, Goma">
+ <label for="case_id">3. Case</label>${caseSelect(cases, caseId, 'Unsorted: file it in a case later')}<p class="hint">Hand several documents about the same events in to one case: the AI adds each new account to the events already there.</p>
+ ${aiPicker().replace('<legend>Which AI may read it?</legend>', '<legend>4. Which AI may read it?</legend>')}
+ <details class="fold"><summary>More details (optional): type, author, consent, how it reached you</summary>
  <label for="kind">Type</label><select id="kind" name="kind"><option value="report">Report or press release</option><option value="written_testimony">Written testimony</option><option value="oral_testimony">Oral testimony (transcript)</option><option value="document">Other document</option><option value="media">Photo or video</option></select>
  <label for="author_org">From</label><input id="author_org" name="author_org" placeholder="Organisation or person who produced it">
- <label for="consent">Consent</label><select id="consent" name="consent"><option value="">Choose…</option>${Object.entries(D.CONSENT).map(([k, v]) => `<option value="${k}">${h(v)}</option>`).join('')}</select><p class="hint">For testimonies: what did the person agree to? Record it now, while you know. It shows on the review page.</p>
- <label for="provenance">How it reached you (optional)</label><input id="provenance" name="provenance" placeholder="e.g. Interview by A.B. in Goma on 3 March, recorded with consent, transcribed by C.D."><p class="hint">Who collected it, when, where and how. This is the start of its chain of custody.</p>
- <label for="url">Link</label><input id="url" name="url" type="url" placeholder="https://">
- <label for="file">Files</label><input id="file" name="file" type="file" multiple accept=".pdf,.doc,.docx,.txt,.jpg,.jpeg,.png,.mp3,.m4a,.mp4"><p class="hint">Pick one or several files. Each one becomes its own source. PDF, Word (.docx), text or image. PDFs up to ${MAX_PDF_MB} MB: for a bigger report, save only the pages you need. Audio is stored, but needs a transcript before coding.</p>
- <label for="text">Or paste the text</label><textarea id="text" name="text"></textarea>
- ${aiPicker()}
+ <label for="consent">Consent</label><select id="consent" name="consent"><option value="">Choose…</option>${Object.entries(D.CONSENT).map(([k, v]) => `<option value="${k}">${h(v)}</option>`).join('')}</select><p class="hint">For testimonies: what did the person agree to? It shows when the draft is checked.</p>
+ <label for="provenance">How it reached you</label><input id="provenance" name="provenance" placeholder="e.g. Interview by A.B. in Goma on 3 March, recorded with consent, transcribed by C.D."><p class="hint">Who collected it, when, where and how. This is the start of its chain of custody.</p>
+ <p class="hint">Audio and video are stored, but need a transcript before the AI can read them. For a PDF over ${MAX_PDF_MB} MB, save only the pages you need.</p></details>
  <p class="hint">Testimonies can identify people at risk. Only hand in what your organisation is allowed to store here.</p>
  <p><button class="btn" type="submit">Hand in</button></p>
 </form>`, '/upload', org);
@@ -635,7 +643,7 @@ async function uploadPost(req: Request, env: Env, u: User) {
   else ids.push((await D.queueSource(env, { ...base, url: String(f.get('url') || ''), text: String(f.get('text') || '') }, user)).source_id);
   if ((env as any).AUTO_CODE === 'true') for (const id of ids) { if (!aiReady(await withAI(env, { job: 'code', id })) || !(await leftToday(env, u, 'jobs'))) continue; await env.DB.prepare("UPDATE sources SET queue_status='coding' WHERE id=?").bind(id).run(); const job: any = { job: 'code', id }; await track(env, job, '/', user); await env.JOBS!.send(job); }
   const cases = await D.listCases(env);
-  return uploadForm(env.ORG_NAME || 'Evidence Desk', ids.length > 1 ? `${ids.length} sources are in the queue.` : 'It is in the queue.', cases, caseId || null);
+  return uploadForm(env.ORG_NAME || 'Evidence Desk', ids.length > 1 ? `${ids.length} documents are waiting for the AI.` : 'It is waiting for the AI.', cases, caseId || null);
 }
 
 async function eventsList(env: Env, org: string, caseId?: string | null) {
@@ -677,13 +685,14 @@ ${notice(msg)}<p class="hint noprint"><a href="/events">Events</a> / ${h(e.title
 ${isDraft ? `<div class="warnbox"><strong>Draft, not yet part of the record.</strong> This is a preview of what the AI proposes. It counts in no case, map or analysis until someone approves it. <a href="/batches/${h(st.batch_id)}">Review it</a></div>` : (st?.draft_acts ? `<div class="warnbox">A draft from another source proposes ${st.draft_acts} more act${st.draft_acts > 1 ? 's' : ''} for this event. They aren't shown here until approved. <a href="/">See what's waiting for review</a></div>` : '')}
 ${['withdrawn', 'dropped', 'rejected'].includes(e.status) ? `<div class="warnbox"><strong>This event is out of the record (${h(e.status)}).</strong> ${h(e.status_note || '')} ${e.status_by ? `· ${h(e.status_by)}, ${h(e.status_at || '')}` : ''}</div>` : ''}
 <h1>${h(e.title)}</h1>
+<p class="sub noprint">One incident. The tabs show its story, who did what to whom, what's still missing and the legal analysis.</p>
 <div class="row">${e.date_text ? `<span>${h(e.date_text)}</span>` : ''}${e.place_name ? `<span class="hint">${h(e.place_name)}</span>` : ''}${badge(e.status)}${r ? badge(r.readiness) : ''}</div>
 ${e.summary ? `<p>${h(e.summary)}</p>` : ''}
 <div class="card" style="margin:12px 0"><p style="margin:0 0 6px"><strong>Sources (${srcs.length})</strong> ${srcs.length ? srcs.map((x: any) => `<span class="chip">${h(x.title)}${x.author_org ? ` · ${h(x.author_org)}` : ''}</span>`).join(' ') : '<span class="hint">none</span>'}</p>
 <p style="margin:0" class="row"><strong>Cases</strong> ${inCases.length ? chips(inCases, '/cases/') : '<span class="hint">not in a case yet</span>'}</p>
-<form method="post" action="/events/${e.id}/cases" class="row noprint" style="margin-top:8px"><label for="case_id" style="margin:0">Add to a case</label>${caseSelect(allCases.filter((c: any) => !inCases.some((x: any) => x.id === c.id)), null, 'Choose…')}<button class="btn ghost">Add</button></form>
+<details class="fold noprint" style="margin:6px 0 0"><summary class="hint" style="font-weight:400;padding:4px 0">Add this event to a case</summary><form method="post" action="/events/${e.id}/cases" class="row"><label for="case_id" style="margin:0">Case</label>${caseSelect(allCases.filter((c: any) => !inCases.some((x: any) => x.id === c.id)), null, 'Choose…')}<button class="btn ghost">Add</button></form></details>
 <p class="hint noprint" style="margin:8px 0 0">More testimonies about this event? <a href="/upload${inCases[0] ? `?case=${inCases[0].id}` : ''}">Hand them in</a>${inCases[0] ? ' for this case, and the AI adds them to this event.' : ' after adding the event to a case, and the AI adds them to it.'}</p></div>
-<nav class="toc noprint" aria-label="On this page"><a href="#story">Narrative</a> · <a href="#map">Who did what to whom</a> · <a href="#timeline">Timeline</a> · <a href="#legal">Legal analysis</a> · <a href="#gaps">What is missing</a> · <a href="#acts">Acts and evidence</a> · <a href="javascript:print()">Print or save as PDF</a></nav>
+<nav class="casetabs noprint" aria-label="This event"><a href="#story">Narrative</a><a href="#map">Who did what to whom</a><a href="#timeline">Timeline</a><a href="#gaps">What's missing</a><a href="#legal">Legal analysis</a><a href="#acts">Acts and evidence</a><a href="#history">History</a><a href="javascript:print()">Print</a></nav>
 
 <h2 id="story">Narrative</h2>
 <form method="post" action="/events/${e.id}/narrative" class="noprint" style="margin:0 0 10px"><button class="btn ghost">${narrative ? 'Rewrite' : 'Write'} the court narrative with the AI</button></form>
@@ -722,24 +731,26 @@ async function batchPage(env: Env, id: string, org: string, admin = false, msg?:
   const nActs = events.reduce((s: number, e: any) => s + e.acts.filter((a: any) => a.batch_id === batch.id).length, 0);
   const draft = batch.status === 'draft';
   const own = draft && await D.ownHandIn(env, id, user);
-  return page(`Review: ${batch.source_title}`, `
-${notice(msg)}<p class="hint"><a href="/">Home</a> / Review</p>
-<h1>Review: ${h(batch.source_title)}</h1>
-<div class="row">${badge(batch.status)}${precheckBadge(batch)}<span class="hint">${events.length} events · ${nActs} acts · ${actors.length} people and groups · coded by ${h(batch.created_by)} via ${h(batch.via)}</span></div>
+  return page(`Check: ${batch.source_title}`, `
+${notice(msg)}<p class="hint"><a href="/">Home</a> / Check a draft</p>
+<h1>${draft ? "Check the AI's draft" : 'What the AI drafted'}</h1>
+<p class="sub">${h(batch.source_title)}</p>
+${draft ? `<div class="card noprint" style="background:var(--accent-bg)"><strong>What to do here:</strong> read each item next to the document. Untick anything the document doesn't really support, then press <strong>Approve what's ticked</strong> at the bottom of the screen. Nothing enters the record before that.</div>` : ''}
+<div class="row">${badge(batch.status)}${precheckBadge(batch)}<span class="hint">${events.length} events · ${nActs} acts · ${actors.length} people and groups · read by ${h(batch.created_by)} via ${h(batch.via)}</span></div>
 ${safeUrl(batch.source_url) ? `<p><a href="${h(safeUrl(batch.source_url))}" rel="noopener noreferrer">Open the original source</a></p>` : ''}
 ${batch.summary ? `<p>${h(batch.summary)}</p>` : ''}
 ${batch.source_id ? `<p class="hint">Original handed in by ${h(batch.source_by || '')} on ${h(batch.source_at || '')} UTC${batch.source_sha ? ` · fingerprint ${h(String(batch.source_sha).slice(0, 16))}…` : ''} · <a href="/sources/${h(batch.source_id)}/integrity">Integrity check</a><br>Consent: ${h(D.CONSENT[batch.source_consent] || 'not recorded')}${batch.source_provenance ? ` · How it reached us: ${h(batch.source_provenance)}` : ''}</p>${batch.source_consent === 'none' || batch.source_consent === 'internal' ? `<div class="warnbox"><strong>Check consent before using this.</strong> ${batch.source_consent === 'none' ? 'Consent was not obtained or is not known.' : 'The person agreed to internal use only.'} Do not share what comes from this source outside your organisation, or send it to an outside AI service, unless that is covered.</div>` : ''}` : ''}
-<form method="post" action="/batches/${batch.id}/case" class="row noprint card" style="margin:12px 0"><label for="case_id" style="margin:0">Put all ${events.length} events in a case</label>${caseSelect(cases)}<button class="btn ghost">Add them</button></form>
-${admin && batch.source_id ? `<p class="noprint">${delForm(batch.source_id)}</p>` : ''}
+<details class="fold noprint"><summary>File these ${events.length} events in a case</summary><form method="post" action="/batches/${batch.id}/case" class="row"><label for="case_id" style="margin:0">Case</label>${caseSelect(cases)}<button class="btn ghost">Add them</button></form></details>
 ${batch.flags.length ? `<div class="card flags"><strong>Check these before approving</strong><ul>${batch.flags.map((f: string) => `<li>${h(f)}</li>`).join('')}</ul></div>` : ''}
-${draft ? `<div class="card noprint" style="margin:14px 0"><strong>How to review</strong><p class="hint" style="margin:4px 0 0">Read each item next to the source. Untick anything the source doesn't really support, or that you want to keep out for now, then approve the rest. Dropped items aren't deleted: they stay in the history with your reason. You can't edit a fact here: if something is misread, use “Read this source again with a note” below; if it's missing, hand in more evidence.</p></div>
+${draft ? `<p class="hint noprint">Dropped items aren't deleted: they stay in the history with your reason. You can't edit a fact here. If the AI misread something, use “Read this document again with a note” at the bottom; if something is missing, hand in more evidence.</p>
 <form method="post" action="/batches/${batch.id}/items" id="itemsform">` : ''}
 ${events.map((cf: any) => { const own = cf.event.batch_id === batch.id; return `<h2>${draft && own ? `<label class="keep big"><input type="checkbox" name="keep_event" value="${h(cf.event.id)}" checked> Keep</label> ` : ''}<a href="/events/${cf.event.id}">${h(cf.event.title)}</a>${own ? '' : ' <span class="badge">existing event</span>'}</h2><p class="hint">${h([cf.event.date_text, cf.event.place_name].filter(Boolean).join(' · '))}${draft && own ? ' · unticking the event drops all its acts' : ''}</p>${cf.event.summary ? `<p>${h(cf.event.summary)}</p>` : ''}${cf.acts.filter((a: any) => a.batch_id === batch.id || !draft).map((a: any) => actBlock(a, { keep: draft && a.batch_id === batch.id })).join('')}${draft ? cf.acts.filter((a: any) => a.batch_id !== batch.id && a.evidence.some((q: any) => q.source_id === batch.source_id)).map((a: any) => `<div class="card"><span class="badge">existing act</span> <strong>${h(actLabel(a))}</strong> <span class="hint">already in the record. This source adds the quotes below, and any new people named in them. They count once you approve this draft.</span>${a.evidence.filter((q: any) => q.source_id === batch.source_id).map(quote).join('')}</div>`).join('') : ''}`; }).join('')}
 ${draft ? `<div class="card noprint sticky-approve"><label for="dnote">Why are you dropping the unticked items? (optional, kept in the history)</label><input id="dnote" name="note" placeholder="e.g. second-hand account only; date contradicts other sources"><p class="row" style="margin:10px 0 0">${own ? '<span class="hint"><strong>A colleague has to approve this.</strong> You handed this source in, and your organisation uses the two-person rule.</span>' : `<button class="btn">Approve what's ticked</button>`}</p></div></form>
 <form method="post" class="noprint" style="margin:10px 0"><button class="btn bad" name="decision" value="reject">Reject everything from this source</button></form>` : ''}
-${admin && batch.source_id ? `<details class="noprint card" style="margin:18px 0"><summary><strong>Read this source again with a note</strong></summary><p class="hint">For coding mistakes only, when the source is right but the AI misread it. Write what it got wrong; it reads the same source again and you review a fresh draft. It can only use what the source says.</p><form method="post" action="/sources/${h(batch.source_id)}/recode"><label for="rnote">Your note to the AI</label><textarea id="rnote" name="note" required placeholder="e.g. The 15-year-old boy is one of the 11 bodies, not a separate victim."></textarea><p><button class="btn ghost">Read it again</button></p></form>${draft ? '<p class="hint">This draft will be set aside.</p>' : ''}</details>` : ''}
-<h2>People and groups in this batch</h2>
-<table><thead><tr><th>Name</th><th>Type</th><th>Description</th></tr></thead><tbody>${actors.map((a: any) => `<tr><td><a href="/actors/${a.id}">${h(a.name)}</a></td><td>${h(a.kind)}${a.count_min ? `<br><span class="hint">at least ${a.count_min}${a.identified_count ? `, ${a.identified_count} identified` : ''}</span>` : ''}</td><td>${h(a.description || '')}</td></tr>`).join('')}</tbody></table>`, '/', org);
+${admin && batch.source_id ? `<details class="noprint card" style="margin:18px 0"><summary><strong>Read this document again with a note</strong></summary><p class="hint">For coding mistakes only, when the source is right but the AI misread it. Write what it got wrong; it reads the same source again and you review a fresh draft. It can only use what the source says.</p><form method="post" action="/sources/${h(batch.source_id)}/recode"><label for="rnote">Your note to the AI</label><textarea id="rnote" name="note" required placeholder="e.g. The 15-year-old boy is one of the 11 bodies, not a separate victim."></textarea><p><button class="btn ghost">Read it again</button></p></form>${draft ? '<p class="hint">This draft will be set aside.</p>' : ''}</details>` : ''}
+<h2>People and groups in this draft</h2>
+<table><thead><tr><th>Name</th><th>Type</th><th>Description</th></tr></thead><tbody>${actors.map((a: any) => `<tr><td><a href="/actors/${a.id}">${h(a.name)}</a></td><td>${h(a.kind)}${a.count_min ? `<br><span class="hint">at least ${a.count_min}${a.identified_count ? `, ${a.identified_count} identified` : ''}</span>` : ''}</td><td>${h(a.description || '')}</td></tr>`).join('')}</tbody></table>
+${admin && batch.source_id ? `<details class="fold noprint"><summary>Delete this document and everything drafted from it</summary>${delForm(batch.source_id)}</details>` : ''}`, '/', org);
 }
 
 async function batchDecide(req: Request, env: Env, id: string, user: string) {
@@ -749,10 +760,11 @@ async function batchDecide(req: Request, env: Env, id: string, user: string) {
   return Response.redirect(new URL(`/batches/${id}`, req.url).toString(), 303);
 }
 
+const kindLabel = (k: string) => ({ person: 'Person', group: 'Group', armed_group: 'Armed group', state_force: 'State force', institution: 'Institution' } as Record<string, string>)[k] || String(k || '').replace(/_/g, ' ');
 async function actorsList(env: Env, org: string) {
   const list = await D.listActors(env) as any[];
-  return page('People and groups', `<h1>People and groups</h1><p class="sub">Victims, perpetrators, commanders and witnesses across all cases.</p>
-<table><thead><tr><th>Name</th><th>Type</th><th>As perpetrator</th><th>As victim</th></tr></thead><tbody>${list.map(a => `<tr><td><a href="/actors/${a.id}">${h(a.name)}</a></td><td>${h(a.kind)}</td><td>${a.as_perp || ''}</td><td>${a.as_victim || ''}</td></tr>`).join('')}</tbody></table>`, '/actors', org);
+  return page('People and groups', `<h1>People and groups</h1><p class="sub">Everyone named in your approved events: victims, perpetrators, commanders and witnesses. Open a name to see every act they're involved in.</p>
+<table><thead><tr><th>Name</th><th>Type</th><th>As perpetrator</th><th>As victim</th></tr></thead><tbody>${list.map(a => `<tr><td><a href="/actors/${a.id}">${h(a.name)}</a></td><td>${h(kindLabel(a.kind))}</td><td>${a.as_perp || ''}</td><td>${a.as_victim || ''}</td></tr>`).join('')}</tbody></table>`, '/actors', org);
 }
 
 async function actorPage(env: Env, id: string, org: string, admin = false, msg?: string | null) {
@@ -768,7 +780,8 @@ async function actorPage(env: Env, id: string, org: string, admin = false, msg?:
 ${aliases.length ? `<p class="hint">Also recorded as: ${aliases.map(h).join('; ')}</p>` : ''}
 ${prot ? `<div class="warnbox"><strong>Protected identity.</strong> This person is shown under a pseudonym everywhere, including in what is sent to the AI for analysis. ${admin ? `Name on record: ${h(a.name)}. ` : 'Administrators can see the name on record. '}The name may still appear inside quotes and in the original source.</div>` : ''}
 <div class="row">${badge(a.kind)}${a.count_min ? `<span class="hint">at least ${a.count_min}${a.identified_count ? `, ${a.identified_count} identified` : ''}</span>` : ''}</div>${a.description ? `<p>${h(a.description)}</p>` : ''}
-<h2>Involved in ${w.acts.length} acts</h2>
+<h2>Involved in ${w.acts.length} act${w.acts.length === 1 ? '' : 's'}</h2>
+${w.acts.length ? '' : '<p class="hint">No approved act names this entry yet. It appears here once a draft that mentions it is approved.</p>'}
 <table><thead><tr><th>When</th><th>Act</th><th>Role</th><th>Others involved</th><th>Case</th></tr></thead><tbody>${w.acts.map((x: any) => `<tr><td>${h(x.date_text || '')}<br><span class="hint">${h(x.place_name || '')}</span></td><td>${h(x.act_label || x.act_type)} ${badge(x.confidence)}</td><td>${h(x.role_detail || x.role)}</td><td>${h(x.others || '')}</td><td><a href="/events/${x.event_id}">${h(x.event_title)}</a></td></tr>`).join('')}</tbody></table>
 ${w.mergedIn.length ? `<h2>Merged into this entry</h2><p class="hint">These entries were found to be the same ${a.kind === 'person' ? 'person' : 'group'}. Their roles now show above. Each merge is in the activity log with its reason.</p><table><tbody>${w.mergedIn.map((x: any) => `<tr><td>${h(x.name)}</td><td>${admin ? `<form method="post" action="/actors/${h(x.id)}/unmerge"><button class="btn ghost">Undo this merge</button></form>` : ''}</td></tr>`).join('')}</tbody></table>` : ''}
 ${others.length ? `<details class="card noprint" style="margin:18px 0"><summary><strong>Same ${a.kind === 'person' ? 'person' : 'group'} as another entry? Merge them</strong></summary>
@@ -783,8 +796,8 @@ function helpPage(org: string, twoPerson: boolean) {
   return page('Help', `<h1>Help</h1><p class="sub">How this workspace works, in short. The full guides are on the Evidence Desk website.</p>
 <div class="card"><h2 style="margin-top:0">The steps</h2><ol>
 <li><strong>Open a case</strong> under Cases: one investigation or dossier.</li>
-<li><strong>Hand in sources</strong> for it: testimonies, reports, links. Say what the person consented to and how the material reached you. Each file gets a fingerprint.</li>
-<li><strong>Code it.</strong> Press "Code now" and the AI proposes events, acts and people, with the exact quotes. The bar at the top of every page shows how far it is. A long report is read in several parts at the same time, which is faster; its draft then says so and asks you to check that nothing is listed twice.</li>
+<li><strong>Hand in documents</strong> for it: testimonies, reports, links. Under “More details” you can say what the person consented to and how the material reached you. Each file gets a fingerprint.</li>
+<li><strong>Let the AI read it.</strong> On the home page, press "Let the AI read it" and the AI proposes events, acts and people, with the exact quotes. The bar at the top of every page shows how far it is. A long report is read in several parts at the same time, which is faster; its draft then says so and asks you to check that nothing is listed twice.</li>
 <li><strong>Review.</strong> Open the draft under "Waiting for review". Untick what the source doesn't support and approve the rest. Nothing counts until this step.${twoPerson ? ' Here a second person approves: you can\'t approve a source you handed in yourself.' : ''}</li>
 <li><strong>Read the case:</strong> map, timeline, narrative, what's missing and the legal analysis. Under Law, tick the treaties your work rests on: the analysis quotes only those.</li>
 <li><strong>Draft the submission:</strong> on the case, open "Draft submission", choose where it goes (the African Commission, the UN Human Rights Committee, or a general brief for your lawyer) and answer a few questions the testimonies can't answer, such as what was tried inside the country. The AI drafts the document with a footnote on every fact and the treaty text quoted from the law library. What you left empty is listed as an open point. Download it as a Word file for your lawyer: it is a draft, never legal advice.</li>
@@ -809,7 +822,7 @@ function helpPage(org: string, twoPerson: boolean) {
 async function searchPage(env: Env, q: string, org: string) {
   const res = q ? await D.search(env, q) as any[] : [];
   const link = (r: any) => r.entity === 'event' ? `/events/${r.id}` : r.entity === 'actor' ? `/actors/${r.id}` : r.entity === 'decision' ? `/decisions/${r.id}` : null;
-  return page('Search', `<h1>Search</h1><form class="row" role="search"><label for="q" class="skip">Search</label><input id="q" name="q" value="${h(q)}" placeholder="A name, a place, an act" style="flex:1"><button class="btn">Search</button></form>
+  return page('Search', `<h1>Search</h1><p class="sub">Search the approved record: events, people and groups, and the decisions in your law library.</p><form class="row" role="search"><label for="q" class="skip">Search</label><input id="q" name="q" value="${h(q)}" placeholder="A name, a place, an act" style="flex:1"><button class="btn">Search</button></form>
 ${q ? `<p class="hint">${res.length} results</p>${res.map(r => `<div class="card"><span class="badge">${h(r.entity)}</span> ${link(r) ? `<a href="${link(r)}"><strong>${h(r.title)}</strong></a>` : `<strong>${h(r.title)}</strong>`}<p class="hint" style="margin:4px 0 0">${String(r.snip || '').split('<mark>').map((s: string, i: number) => i ? '<mark>' + h(s.split('</mark>')[0]) + '</mark>' + h(s.split('</mark>')[1] || '') : h(s)).join('')}</p></div>`).join('')}` : ''}`, '/search', org);
 }
 
