@@ -70,7 +70,7 @@ ${newKey ? `<div class="card" role="status" style="background:var(--accent-bg)">
 <tr><td>Lock to the secure AI (AI_LOCK)</td><td>${(env.AI_LOCK || '').toLowerCase().trim() === 'secure' ? 'on: only the secure AI is used' : 'off: set it to “secure” to switch the main AI off for good'}</td></tr>
 <tr><td>Pre-check of each source before the AI reads it (PRECHECK)</td><td>${precheckOn(env) ? 'on: a source that seems to carry orders for an AI is held for an administrator' : (env as any).SCAN ? 'off: remove PRECHECK, or set it to “on”, to switch it back on' : 'not available on this host'}</td></tr>
 <tr><td>Two-person rule: the person who hands a source in can't approve its draft (SECOND_REVIEWER)</td><td>${env.SECOND_REVIEWER === 'true' ? 'on' : 'off: set it to “true” to switch it on'}</td></tr>
-<tr><td>Send new sources to the AI as soon as they are handed in (AUTO_CODE)</td><td>${env.AUTO_CODE === 'true' ? 'on' : 'off: someone clicks “Code now”'}</td></tr>
+<tr><td>The AI starts reading a document as soon as it is handed in (AUTO_CODE)</td><td>${env.AUTO_CODE === 'false' ? 'off: someone presses “Let the AI read it”' : 'on (set AUTO_CODE to "false" to switch it off)'}</td></tr>
 </tbody></table>
 
 <h2 id="examples">Example cases</h2>
