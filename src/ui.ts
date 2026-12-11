@@ -109,7 +109,10 @@ nav.bottom{display:none}
 .grid.small .stat{padding:10px 14px}.grid.small .stat b{font-size:20px}
 details.fold{margin:14px 0}details.fold>summary{cursor:pointer;font-weight:600;padding:10px 0}details.fold[open]>summary{margin-bottom:4px}
 @media (max-width:760px){.next{grid-template-columns:1fr}}
-@media print{.tabpane[hidden]{display:block!important}}
+.how7{list-style:none;counter-reset:h;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px;padding:0;margin:8px 0 10px}.how7 li{counter-increment:h;background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px;font-size:13.5px;line-height:1.4}.how7 li::before{content:counter(h);display:flex;width:24px;height:24px;border-radius:50%;background:var(--accent);color:#fff;font-weight:700;align-items:center;justify-content:center;margin-bottom:6px;font-size:13px}.how7 li.you{background:#fff8e1;border-color:#f0d58a}.how7 li.you::before{background:var(--brand)}.how7 b{display:block}
+@media (max-width:900px){.how7{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.revnav{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:14px 0;padding:10px 12px;background:#fff;border:1px solid var(--line);border-radius:10px}.revnav strong{margin-right:auto}.revstep[hidden]{display:none}
+@media print{.tabpane[hidden],.revstep[hidden]{display:block!important}.revnav{display:none}}
 @media print{header.top,nav.bottom,footer.site,.noprint{display:none!important}main{padding:0}body{background:#fff}.card{border:0;padding:0}}
 `;
 
@@ -189,6 +192,17 @@ function show(jump){var id=decodeURIComponent(location.hash.slice(1)),t=id&&docu
 for(var k in panes)panes[k].hidden=k!==cur;links.forEach(function(a){a.setAttribute('aria-current',a.getAttribute('href')==='#'+cur?'true':'false')});
 if(jump&&t){(t.id===cur?nav:t).scrollIntoView()}}
 addEventListener('hashchange',function(){show(true)});show(!!location.hash)})();
+</script>
+<script>
+/* Checking a draft: one event at a time, with Previous and Next. "Show all" puts them back on one page. */
+(function(){var st=[].slice.call(document.querySelectorAll('.revstep'));if(st.length<2)return;var i=0,all=false;
+function bar(){var d=document.createElement('div');d.className='revnav noprint';d.innerHTML='<strong></strong><button type="button" class="btn ghost" data-d="-1">Previous</button><button type="button" class="btn" data-d="1">Next event</button><button type="button" class="btn ghost" data-d="0">Show all</button>';
+d.addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;var k=+b.getAttribute('data-d');if(k===0){all=!all}else{i=Math.max(0,Math.min(st.length-1,i+k))}show(true)});return d}
+var top=bar(),bot=bar();st[0].parentNode.insertBefore(top,st[0]);st[st.length-1].parentNode.insertBefore(bot,st[st.length-1].nextSibling);
+function show(jump){st.forEach(function(s,k){s.hidden=!all&&k!==i});[top,bot].forEach(function(b){b.querySelector('strong').textContent=all?'All '+st.length+' events':'Event '+(i+1)+' of '+st.length;
+b.querySelector('[data-d="-1"]').disabled=all||i===0;var n=b.querySelector('[data-d="1"]');n.disabled=all||i===st.length-1;n.className=i===st.length-1?'btn ghost':'btn';b.querySelector('[data-d="0"]').textContent=all?'One at a time':'Show all'});
+if(jump)top.scrollIntoView({block:'center'})}
+show(false)})();
 </script>
 <script>
 /* A wheel inside the button that was pressed, so a click always shows that something is happening. */

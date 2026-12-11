@@ -2,6 +2,12 @@
 
 Evidence Desk is in beta, at concept stage. Each release below is a named snapshot of the code that you can install or stay on.
 
+## 0.19 beta (11 December 2026)
+
+- **The AI starts reading at hand-in.** No more second click. Set `AUTO_CODE` to `false` to go back to pressing "Let the AI read it". A member's daily limit still applies.
+- **Check a draft one event at a time**, with Previous, Next and "Show all".
+- **How it works** on Home: the 7 steps at a glance, open in an empty workspace and folded afterwards, with a link to the one-minute video.
+
 ## 0.18 beta (11 December 2026)
 
 - **Simpler screens.** Home opens with three next steps (hand in, check the AI's drafts, open your cases). Handing in asks for four things, with the rest under "More details". Event, case and admin pages use tabs. The menu is shorter, with Law, Admin, Account and Help under "More". Plain words: "document", "Let the AI read it", "Check the AI's draft". On phones, wide tables scroll sideways.
