@@ -43,11 +43,17 @@ export async function adminPage(env: Env, u: User, org: string, newKey?: { key: 
   const log = await auditLog(env);
   const set = (v?: string) => v ? '<span class="badge b-approved">set</span>' : '<span class="badge b-rejected">not set</span>';
   return page('Administration', `
-<h1>Administration</h1><p class="sub">Signed in as ${h(u.email)}. <a href="/account">Your account</a></p>
-<p><a class="btn" href="/admin/members">Members: invite and manage</a> <a class="btn ghost" href="/admin/ai">The two AIs</a></p>
+<h1>Administration</h1><p class="sub">Who can come in, which AIs are used, and a record of everything that happened here.</p>
+<div class="next noprint">
+ <a class="step" href="/admin/members"><span><strong>Members</strong><span class="d">Invite people, make them administrators, suspend or remove them.</span></span></a>
+ <a class="step" href="/admin/ai"><span><strong>The two AIs</strong><span class="d">Which AI reads which documents, and whether both are ready.</span></span></a>
+ <a class="step" href="/account"><span><strong>Your account</strong><span class="d">Signed in as ${h(u.email)}.</span></span></a>
+</div>
 ${newKey ? `<div class="card" role="status" style="background:var(--accent-bg)"><strong>New key for “${h(newKey.label)}”.</strong> Copy it now: it is shown only once.<p><code style="word-break:break-all;font-size:15px">${h(newKey.key)}</code></p></div>` : ''}
 
-<h2>Settings</h2>
+<nav class="casetabs noprint" aria-label="Administration"><a href="#log">Activity log</a><a href="#aijobs">AI jobs</a><a href="#keys">API keys</a><a href="#examples">Example cases</a><a href="#settings">Technical settings</a></nav>
+
+<h2 id="settings">Technical settings</h2>
 <p class="hint">These live in the Cloudflare dashboard (Workers → evidencedesk → Settings → Variables and Secrets), so updates never overwrite them.</p>
 <table><tbody>
 <tr><td>Organisation name</td><td>${h(org)}</td></tr>
@@ -67,11 +73,11 @@ ${newKey ? `<div class="card" role="status" style="background:var(--accent-bg)">
 <tr><td>Send new sources to the AI as soon as they are handed in (AUTO_CODE)</td><td>${env.AUTO_CODE === 'true' ? 'on' : 'off: someone clicks “Code now”'}</td></tr>
 </tbody></table>
 
-<h2>Example cases</h2>
+<h2 id="examples">Example cases</h2>
 <p class="hint">Two public examples you can review, explore and delete later: Human Rights Watch's June 2025 release on M23 killings in Goma, and the African Commission's decision in DR Congo v Burundi, Rwanda and Uganda. They load only into an empty workspace.</p>
 <form method="post" action="/admin/examples"><button class="btn ghost">Load the example cases</button></form>
 
-<h2>API keys</h2>
+<h2 id="keys">API keys</h2>
 <p class="hint">For other software (KoboToolbox, forms, partner systems). Each key has one scope. Revoke a key as soon as it is no longer needed.</p>
 <form method="post" action="/admin/keys" class="card">
  <label for="label">Who will use it</label><input id="label" name="label" required placeholder="e.g. Field form, Goma office">
@@ -79,7 +85,7 @@ ${newKey ? `<div class="card" role="status" style="background:var(--accent-bg)">
  <p><button class="btn">Create key</button></p>
 </form>
 ${keys.length ? `<table><thead><tr><th>Used by</th><th>Scope</th><th>Created</th><th></th></tr></thead><tbody>${keys.map(k => `<tr><td>${h(k.label)}</td><td>${h(k.scope)}</td><td>${h(k.created_at)}</td><td>${k.revoked ? '<span class="badge b-rejected">revoked</span>' : `<form method="post" action="/admin/keys/${h(k.key_hash)}/revoke"><button class="btn ghost">Revoke</button></form>`}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No keys yet.</p>'}
-<h2 id="jobs">AI jobs and how long they took</h2>
+<h2 id="aijobs">AI jobs and how long they took</h2>
 <p class="hint">The time is almost all the AI model writing its answer. Compare models here after you change <code>AI_MODEL</code>.</p>
 ${jobs.length ? `<div style="overflow-x:auto"><table><thead><tr><th>Started</th><th>Job</th><th>Result</th><th>Waited</th><th>Worked</th></tr></thead><tbody>${jobs.map((j: any) => `<tr><td>${h(j.created_at)}</td><td>${h(j.kind)}</td><td>${h(j.status)}${j.error ? `<br><span class="hint">${h(j.error)}</span>` : ''}</td><td>${j.wait ?? ''} s</td><td>${j.work == null ? '' : j.work >= 90 ? Math.round(j.work / 60) + ' min' : j.work + ' s'}</td></tr>`).join('')}</tbody></table></div>` : '<p class="hint">None yet.</p>'}
 <h2 id="log">Activity log</h2>

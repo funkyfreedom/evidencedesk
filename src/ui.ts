@@ -13,7 +13,10 @@ header.top{position:sticky;top:0;z-index:5;background:var(--brand);color:#fff}
 header.top .in{max-width:1100px;margin:auto;display:flex;align-items:center;gap:16px;padding:10px 16px}
 .logo{display:flex;align-items:center;gap:10px;color:#fff;text-decoration:none;font-weight:600;white-space:nowrap;font-size:18px}
 .logo img{width:28px;height:28px}
-nav.main{display:flex;gap:2px;margin-left:auto}
+nav.main{display:flex;gap:2px;margin-left:auto;align-items:center}
+nav.main a.mob{display:none}nav.main details.more{position:relative}nav.main details.more summary{list-style:none;cursor:pointer;color:#dfe7ef;padding:6px 8px;border-radius:8px;font-size:15px}nav.main details.more summary::-webkit-details-marker{display:none}nav.main details.more summary::after{content:' ▾';font-size:12px}
+nav.main details.more summary:hover,nav.main details.more summary.on,nav.main details.more[open] summary{background:rgba(255,255,255,.12);color:#fff}nav.main details.more summary:focus-visible{outline:3px solid #fff;outline-offset:2px}
+nav.main .mm{position:absolute;right:0;top:calc(100% + 8px);min-width:170px;background:#fff;border:1px solid var(--line);border-radius:10px;padding:6px;box-shadow:0 8px 24px rgba(0,0,0,.18);z-index:9;display:flex;flex-direction:column}nav.main .mm a{color:var(--ink,#14202e);padding:9px 10px}nav.main .mm a:hover,nav.main .mm a[aria-current=page]{background:#eef2f6;color:var(--ink,#14202e)}
 nav.main a{color:#dfe7ef;text-decoration:none;padding:6px 8px;border-radius:8px;font-size:15px}
 nav.main a[aria-current=page],nav.main a:hover{background:rgba(255,255,255,.12);color:#fff}
 .burger{display:none;margin-left:auto;background:none;border:0;color:#fff;font-size:26px;line-height:1;padding:4px 8px;cursor:pointer}
@@ -90,20 +93,29 @@ nav.bottom{display:none}
 @media (max-width:560px){.aipick .opts{grid-template-columns:1fr}}
 @media (max-width:760px){
  nav.main{display:none;position:absolute;top:100%;left:0;right:0;flex-direction:column;background:var(--brand);padding:8px}
- nav.main.open{display:flex}.burger{display:block}
+ nav.main.open{display:flex;align-items:stretch}.burger{display:block}nav.main details.more{display:none}nav.main a.mob{display:block}nav.main a{padding:10px 12px}
  .safe{order:1;margin-left:auto}.burger{order:2;margin-left:4px}.safe summary{padding:0 12px}
  h1{font-size:23px}
  @media (max-width:430px){.safe .sl{display:none}}
  nav.bottom{display:flex;position:fixed;bottom:0;left:0;right:0;z-index:6;background:#fff;border-top:1px solid var(--line);justify-content:space-around;padding:6px 0 calc(6px + env(safe-area-inset-bottom))}
  nav.bottom a{display:flex;flex-direction:column;align-items:center;font-size:12px;color:var(--muted);text-decoration:none;min-width:60px;padding:4px}
  nav.bottom a span{font-size:20px;line-height:1.1}nav.bottom a[aria-current=page]{color:var(--accent);font-weight:700}
- th,td{padding:8px;overflow-wrap:anywhere}
+ main table{display:block;overflow-x:auto;max-width:100%;position:relative}th,td{padding:8px;min-width:84px}td:first-child,th:first-child{min-width:150px}main .card table td,main .card table th{min-width:0}
 }
+.casetabs a[aria-current=true]{background:var(--brand);color:#fff}.tabpane[hidden]{display:none}.tabpane>h2:first-child{margin-top:18px}
+.next{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:18px 0 8px}.next a.step{display:flex;gap:12px;align-items:flex-start;padding:16px;border:1px solid var(--line);border-radius:12px;background:#fff;text-decoration:none;color:var(--ink,#14202e)}
+.next a.step:hover{border-color:var(--brand)}.next a.step.go{border:2px solid var(--accent);background:var(--accent-bg)}.next .num{flex:none;width:30px;height:30px;border-radius:50%;background:var(--brand);color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center}
+.next strong{display:block;font-size:17px}.next span.d{font-size:14px;color:var(--muted)}
+.grid.small .stat{padding:10px 14px}.grid.small .stat b{font-size:20px}
+details.fold{margin:14px 0}details.fold>summary{cursor:pointer;font-weight:600;padding:10px 0}details.fold[open]>summary{margin-bottom:4px}
+@media (max-width:760px){.next{grid-template-columns:1fr}}
+@media print{.tabpane[hidden]{display:block!important}}
 @media print{header.top,nav.bottom,footer.site,.noprint{display:none!important}main{padding:0}body{background:#fff}.card{border:0;padding:0}}
 `;
 
-const NAV = [['/', 'Home', '⌂'], ['/upload', 'Hand in', '＋'], ['/events', 'Events', '▤'], ['/cases', 'Cases', '▣'], ['/actors', 'People', '◉'], ['/law', 'Law', '§'], ['/search', 'Search', '⌕'], ['/admin', 'Admin', '⚙'], ['/account', 'Account', '☺']];
-const BOTTOM = NAV.filter(n => n[0] !== '/law' && n[0] !== '/admin' && n[0] !== '/actors' && n[0] !== '/account');
+const NAV = [['/', 'Home', '⌂'], ['/upload', 'Hand in', '＋'], ['/events', 'Events', '▤'], ['/cases', 'Cases', '▣'], ['/actors', 'People', '◉'], ['/law', 'Law', '§'], ['/search', 'Search', '⌕'], ['/admin', 'Admin', '⚙'], ['/account', 'Account', '☺'], ['/help', 'Help', '?']];
+const MORE = ['/law', '/admin', '/account', '/help'];
+const BOTTOM = NAV.filter(n => !MORE.includes(n[0]) && n[0] !== '/actors');
 
 // The public demo: read-only, example data, no kill switch.
 let DEMO = false;
@@ -146,7 +158,10 @@ export function aiPicker() {
 }
 export function page(title: string, body: string, path = '/', org = 'Evidence Desk') {
   const cur = (href: string) => (href === '/' ? path === '/' : path.startsWith(href)) ? ' aria-current="page"' : '';
-  const links = NAV.filter(n => !DEMO || (n[0] !== '/admin' && n[0] !== '/upload' && n[0] !== '/account')).filter(n => n[0] !== '/admin' || !AIBAR || AIBAR.admin).map(([href, label]) => `<a href="${href}"${cur(href)}>${label}</a>`).join('');
+  const links0 = NAV.filter(n => !DEMO || (n[0] !== '/admin' && n[0] !== '/upload' && n[0] !== '/account')).filter(n => n[0] !== '/admin' || !AIBAR || AIBAR.admin);
+  const a = ([href, label]: string[], cls = '') => `<a href="${href}"${cls ? ` class="${cls}"` : ''}${cur(href)}>${label}</a>`;
+  const main = links0.filter(n => !MORE.includes(n[0])), more = links0.filter(n => MORE.includes(n[0]));
+  const links = main.map(n => a(n)).join('') + (more.length ? `<details class="more"><summary${more.some(n => cur(n[0])) ? ' class="on"' : ''}>More</summary><div class="mm">${more.map(n => a(n)).join('')}</div></details>${more.map(n => a(n, 'mob')).join('')}` : '');
   const bottom = BOTTOM.filter(n => !DEMO || n[0] !== '/upload').map(([href, label, icon]) => `<a href="${href}"${cur(href)}><span aria-hidden="true">${icon}</span>${label}</a>`).join('');
   return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -165,6 +180,16 @@ ${safetyMenu()}</div></header>
 <div id="jobs" class="jobs noprint" role="status" aria-live="polite" hidden></div>
 <main id="main">${DEMO ? '<div class="card" role="note" style="background:var(--warn-bg);margin-bottom:16px"><strong>Public demo.</strong> Two public examples, read-only: a Human Rights Watch release on Goma and an African Commission decision. Buttons that change things are switched off, and no AI runs here. <a href="https://evidencedesk.org/install/">Install your own</a></div>' : ''}${body}</main>
 <footer class="site"><p>${h(org)} · ${DEMO ? 'public demo with example data' : 'private workspace, not indexed by search engines'} · <a href="/help">Help</a> · <a href="/accessibility">Accessibility statement</a></p></footer>
+<script>
+/* Tabs: each link in .casetabs that points to a heading on the page turns that heading and what follows it into one tab. */
+(function(){var nav=document.querySelector('nav.casetabs');if(!nav)return;var links=[].slice.call(nav.querySelectorAll('a[href^="#"]')).filter(function(a){return document.getElementById(a.getAttribute('href').slice(1))});if(links.length<2)return;
+var ids=links.map(function(a){return a.getAttribute('href').slice(1)}),panes={};
+ids.forEach(function(id){var hd=document.getElementById(id),d=document.createElement('div');d.className='tabpane';d.setAttribute('data-tab',id);hd.parentNode.insertBefore(d,hd);var n=hd;while(n&&!(n!==hd&&((n.id&&ids.indexOf(n.id)>-1)||(n.classList&&n.classList.contains('tabpane'))))){var nx=n.nextSibling;d.appendChild(n);n=nx}panes[id]=d});
+function show(jump){var id=decodeURIComponent(location.hash.slice(1)),t=id&&document.getElementById(id),p=t&&t.closest('.tabpane'),cur=p?p.getAttribute('data-tab'):ids[0];
+for(var k in panes)panes[k].hidden=k!==cur;links.forEach(function(a){a.setAttribute('aria-current',a.getAttribute('href')==='#'+cur?'true':'false')});
+if(jump&&t){(t.id===cur?nav:t).scrollIntoView()}}
+addEventListener('hashchange',function(){show(true)});show(!!location.hash)})();
+</script>
 <script>
 /* A wheel inside the button that was pressed, so a click always shows that something is happening. */
 document.addEventListener('submit', function (e) { var b = e.submitter || e.target.querySelector('button'); if (b) { b.classList.add('busy'); b.setAttribute('aria-busy', 'true'); setTimeout(function () { b.disabled = true; }, 0); } });

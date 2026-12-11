@@ -2,6 +2,10 @@
 
 Evidence Desk is in beta, at concept stage. Each release below is a named snapshot of the code that you can install or stay on.
 
+## 0.18 beta (11 December 2026)
+
+- **Simpler screens.** Home opens with three next steps (hand in, check the AI's drafts, open your cases). Handing in asks for four things, with the rest under "More details". Event, case and admin pages use tabs. The menu is shorter, with Law, Admin, Account and Help under "More". Plain words: "document", "Let the AI read it", "Check the AI's draft". On phones, wide tables scroll sideways.
+
 ## 0.17 beta (11 December 2026)
 
 - **An AI for each document.** With two AIs set up, you choose one when you hand in a document: the secure AI unless you pick the powerful one, which confirms it is public material or for training. Anyone can change it later from the queue or the case page; moving a document to the powerful AI asks for the same confirmation. Anything that reads several documents (coding in a case, a case narrative, a legal analysis, a submission, grouping) uses the secure AI as soon as one of them is set to secure. Documents handed in before this follow the old workspace setting, which an administrator can change under Admin, AI. Every choice is in the activity log. The API takes `ai: "powerful"` with `public: true`.
