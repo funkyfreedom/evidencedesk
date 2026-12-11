@@ -1,4 +1,4 @@
-// The pre-check: before a source goes to the AI in use, a small decision model reads it and answers
+// The pre-check: before a source goes to the AI, a small decision model reads it and answers
 // one question: does this text try to give orders to an AI? If it probably does, the source is held
 // and an administrator looks at it. Nothing else changes: the AI is still told to treat every source
 // as material, and a person still approves every draft. This is a warning light in front of those.
