@@ -72,6 +72,10 @@ You can set up a second AI for sensitive material, with its own key, next to the
 
 Once both are set up, everyone chooses an AI for each document they hand in. The secure AI is selected unless they pick the main one, which confirms the document is public or training material, and the choice can be changed later from the queue or the case page. Anything that reads several documents (a case narrative, a legal analysis, a submission) uses the secure AI as soon as one of them is set to secure. Every choice is written to the activity log, and every draft records which AI wrote it. Through the API, send `ai: "powerful"` with `public: true` to choose the main AI; anything else is secure. Keys stay in your host's secret store: the app never shows them and never writes them to the database.
 
+### Members
+
+Under Admin, Members, invite people by email. The first invitation turns on "invited people only": the people on that list and the owners in `ADMIN_EMAILS` get in, and nobody else. For this to work, Cloudflare Access must let invited people reach the sign-in: the simplest set-up is an Access policy that lets anyone sign in with a one-time code by email, so the app's list decides who gets in. Removing someone ends their access only; what they made stays.
+
 For a workspace that holds sensitive casework, add `AI_LOCK` with the value `secure`. The choice disappears and the main AI is never used.
 
 “Secure” is your organisation's judgement. The app can't check who runs that AI or what they keep.

@@ -102,8 +102,8 @@ nav.bottom{display:none}
 @media print{header.top,nav.bottom,footer.site,.noprint{display:none!important}main{padding:0}body{background:#fff}.card{border:0;padding:0}}
 `;
 
-const NAV = [['/', 'Home', '⌂'], ['/upload', 'Hand in', '＋'], ['/events', 'Events', '▤'], ['/cases', 'Cases', '▣'], ['/actors', 'People', '◉'], ['/law', 'Law', '§'], ['/search', 'Search', '⌕'], ['/admin', 'Admin', '⚙']];
-const BOTTOM = NAV.filter(n => n[0] !== '/law' && n[0] !== '/admin' && n[0] !== '/actors');
+const NAV = [['/', 'Home', '⌂'], ['/upload', 'Hand in', '＋'], ['/events', 'Events', '▤'], ['/cases', 'Cases', '▣'], ['/actors', 'People', '◉'], ['/law', 'Law', '§'], ['/search', 'Search', '⌕'], ['/admin', 'Admin', '⚙'], ['/account', 'Account', '☺']];
+const BOTTOM = NAV.filter(n => n[0] !== '/law' && n[0] !== '/admin' && n[0] !== '/actors' && n[0] !== '/account');
 
 // The public demo: read-only, example data, no kill switch.
 let DEMO = false;
@@ -122,7 +122,7 @@ function safetyMenu() {
     : a.both ? `<h2>Two AIs</h2><p>Each document is set to one of them when it's handed in, and you can change it later.</p><ul><li><span class="ai-s">${LOCK_SVG} Secure</span><span>for sensitive material<br><span class="hint" style="word-break:break-all">${h(a.secModel)}</span></span></li><li><span class="ai-p">${BOLT_SVG} Powerful</span><span>for public or training material<br><span class="hint" style="word-break:break-all">${h(a.mainModel)}</span></span></li></ul><p class="hint">A case, or anything that reads several documents, uses the secure AI as soon as one of them is sensitive.</p>`
     : `<h2>The AI</h2><p class="hint" style="word-break:break-all">${h(a.oneModel)}</p>`;
   const more = a?.admin ? `<p><a href="/admin/ai">AI settings…</a></p>` : '';
-  return `<details class="safe"><summary aria-label="Safety: the AI and the kill switch">${SHIELD_SVG}<span class="sl">Safety</span></summary><div class="menu">${ai}${more}${ai || more ? '<hr>' : ''}<h2>Kill switch</h2><p>Deletes every record and file in this workspace.</p><a class="btn bad" href="/admin/wipe">Delete everything…</a></div></details>`;
+  return `<details class="safe"><summary aria-label="Safety: the AI and the kill switch">${SHIELD_SVG}<span class="sl">Safety</span></summary><div class="menu">${ai}${more}${ai || more ? '<hr>' : ''}<h2>Kill switch</h2><p>Deletes every record and file in this workspace.</p>${a && !a.admin ? '<p class="hint">Only an administrator can use it. In an emergency, call one.</p>' : '<a class="btn bad" href="/admin/wipe">Delete everything…</a>'}</div></details>`;
 }
 // The AI a document is set to, as a small tag. With the change form when there are two AIs to choose from.
 export function aiTag(s: { id: string; ai_mode?: string | null }, editable = true) {
@@ -146,7 +146,7 @@ export function aiPicker() {
 }
 export function page(title: string, body: string, path = '/', org = 'Evidence Desk') {
   const cur = (href: string) => (href === '/' ? path === '/' : path.startsWith(href)) ? ' aria-current="page"' : '';
-  const links = NAV.filter(n => !DEMO || (n[0] !== '/admin' && n[0] !== '/upload')).map(([href, label]) => `<a href="${href}"${cur(href)}>${label}</a>`).join('');
+  const links = NAV.filter(n => !DEMO || (n[0] !== '/admin' && n[0] !== '/upload' && n[0] !== '/account')).filter(n => n[0] !== '/admin' || !AIBAR || AIBAR.admin).map(([href, label]) => `<a href="${href}"${cur(href)}>${label}</a>`).join('');
   const bottom = BOTTOM.filter(n => !DEMO || n[0] !== '/upload').map(([href, label, icon]) => `<a href="${href}"${cur(href)}><span aria-hidden="true">${icon}</span>${label}</a>`).join('');
   return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">

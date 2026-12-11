@@ -10,6 +10,7 @@ import { ensureMigrated, SCHEMA_VERSION } from './migrate';
 import { currentUser, type User } from './auth';
 import { heldNotice, precheckBadge, release as releaseHeld } from './precheck';
 import { adminPage, adminPost, aiPage, loadExamples, wipePage } from './admin';
+import { admit, leftToday, limitPage, accountPage, accountPost, membersPage, membersPost } from './members';
 import { page, h, badge, actLabel, who, quote, checksList, networkSvg, autoNarrative, savedNarrative, faviconSvg, legalSection, findingsTable, chips, safeUrl, setDemo, setAiBar, aiTag, aiPicker } from './ui';
 
 const VERSION = '0.17.0';
@@ -32,14 +33,15 @@ function secure(res: Response, isPublicAsset = false) {
 const refuse = (title: string, body: string, status: number) =>
   new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${title}</title></head><body style="font:16px/1.6 system-ui,sans-serif;max-width:560px;margin:15vh auto;padding:0 20px;color:#14202e"><h1 style="font-size:24px">${title}</h1><p>${body}</p></body></html>`, { status, headers: { 'content-type': 'text/html; charset=utf-8' } });
 
-async function enqueue(req: Request, env: Env, job: any, back: string) {
+async function enqueue(req: Request, env: Env, u: User, job: any, back: string) {
+  if (!(await leftToday(env, u, 'jobs'))) return limitPage(env.ORG_NAME || 'Evidence Desk', 'jobs');
   if (!aiReady(await withAI(env, job))) return Response.redirect(new URL(back.replace(/msg=\w+/, 'msg=nokey'), req.url).toString(), 303);
   if (job.job === 'code') {
     // One job per source at a time: a second click while the AI is working does nothing
     const r = await env.DB.prepare("UPDATE sources SET queue_status='coding', queue_started=datetime('now') WHERE id=? AND queue_status<>'coding'").bind(job.id).run();
     if (!r.meta.changes) return Response.redirect(new URL(back, req.url).toString(), 303);
   }
-  await track(env, job, back);
+  await track(env, job, back, u.email);
   await env.JOBS!.send(job);
   return Response.redirect(new URL(back, req.url).toString(), 303);
 }
@@ -111,7 +113,9 @@ export const app = {
     }
     setDemo(env.DEMO_MODE === 'true');
     if (env.DEMO_MODE === 'true') await loadExamples(env, 'demo-setup', true);
-    const u = await currentUser(req, env);
+    let u = await currentUser(req, env);
+    // Invited people only, when that rule is on; suspended or ended access is refused here, on every request
+    if (u) { const a = await admit(env, u); if ('refuse' in a) return secure(refuse('Not invited', a.refuse, 403)); u = a.u; }
     setAiBar(env.DEMO_MODE === 'true' ? null : { both: ai.both, locked: ai.locked, admin: !!u?.admin, secModel: aiConfig(env, 'secure').model || 'no model set', mainModel: aiConfig(env, 'powerful').model || 'no model set', oneModel: aiConfig(env).model || 'not set', fallback: ai.mode });
     if (!u) return secure(refuse('Sign-in required', 'This workspace is private. Open it through your organisation\'s sign-in link.', 403));
     // Changes must come from this site's own pages: a form on another site can't act with a signed-in person's session.
@@ -136,14 +140,16 @@ export const app = {
     const org = env.ORG_NAME || 'Evidence Desk';
     try {
       if (p === '/mcp') return env.MCP_ENABLED === 'true' ? handleMcp(req, env, user) : new Response('Not found', { status: 404 });
+      if (p === '/account') return req.method === 'POST' ? accountPost(req, env, u) : accountPage(env, u, org, url.searchParams.get('msg'));
       if (p === '/admin' || p.startsWith('/admin/')) {
         if (!u.admin) return refuse('Admins only', 'Ask an administrator of this workspace.', 403);
+        if (p === '/admin/members') return req.method === 'POST' ? membersPost(req, env, u) : membersPage(env, u, org, url.searchParams.get('msg'), url.origin);
         if (p === '/admin/wipe' && req.method !== 'POST') return wipePage(env, org);
         if (p === '/admin/ai' && req.method !== 'POST') return aiPage(env, org);
         return req.method === 'POST' ? adminPost(req, env, u, p, org) : adminPage(env, u, org);
       }
       if (p === '/') return home(env, org, url.searchParams.get('msg'), u.admin);
-      if (p === '/upload') return req.method === 'POST' ? uploadPost(req, env, user) : uploadForm(org, undefined, await D.listCases(env), url.searchParams.get('case'));
+      if (p === '/upload') return req.method === 'POST' ? uploadPost(req, env, u) : uploadForm(org, undefined, await D.listCases(env), url.searchParams.get('case'));
       if (p === '/events') return eventsList(env, org, url.searchParams.get('case'));
       if (p === '/cases') {
         if (req.method === 'POST') { const f = await req.formData(); const id = await D.createCase(env, String(f.get('title') || 'Untitled case').slice(0, 200), String(f.get('description') || '').slice(0, 2000), user, { country: String(f.get('country') || '').slice(0, 120), period: String(f.get('period') || '').slice(0, 120) }); return Response.redirect(new URL(`/cases/${id}`, req.url).toString(), 303); }
@@ -167,7 +173,7 @@ export const app = {
         const f = await req.formData(); const note = String(f.get('note') || '').trim().slice(0, 2000);
         if (!note) return Response.redirect(new URL('/', req.url).toString(), 303);
         await D.prepareRecode(env, m[1], note, user);
-        return enqueue(req, env, { job: 'code', id: m[1] }, '/?msg=recode');
+        return enqueue(req, env, u, { job: 'code', id: m[1] }, '/?msg=recode');
       }
       if ((m = p.match(/^\/cases\/([\w]+)\/submission$/)) && req.method === 'GET') return submissionPage(env, m[1], org, url.searchParams.get('forum'), url.searchParams.get('msg'));
       if ((m = p.match(/^\/cases\/([\w]+)\/submission$/)) && req.method === 'POST') {
@@ -176,7 +182,7 @@ export const app = {
         await S.saveAnswers(env, m[1], f, form, user);
         const back = `/cases/${m[1]}/submission?forum=${f.id}`;
         if (form.get('do') !== 'draft') return Response.redirect(new URL(`${back}&msg=subsaved`, req.url).toString(), 303);
-        return enqueue(req, env, { job: 'submission', id: m[1], forum: f.id }, `${back}&msg=subdraft`);
+        return enqueue(req, env, u, { job: 'submission', id: m[1], forum: f.id }, `${back}&msg=subdraft`);
       }
       if ((m = p.match(/^\/cases\/([\w]+)\/submission\.docx$/)) && req.method === 'GET') {
         const f = S.forum(url.searchParams.get('forum')); const g: any = f && await D.getCase(env, m[1]); const sub = g && await S.getSubmission(env, m[1], f!.id);
@@ -228,12 +234,12 @@ export const app = {
         return Response.redirect(new URL(/^\/(?![\/\\])/.test(back) ? back : `/events/${m[1]}`, req.url).toString(), 303);
       }
       if (p === '/cases/suggest') {
-        if (req.method === 'POST') { const f = await req.formData().catch(() => new FormData()); return enqueue(req, env, { job: 'suggest_cases', id: f.get('scope') === 'all' ? 'all' : 'unsorted' }, '/cases/suggest?msg=suggest'); }
+        if (req.method === 'POST') { const f = await req.formData().catch(() => new FormData()); return enqueue(req, env, u, { job: 'suggest_cases', id: f.get('scope') === 'all' ? 'all' : 'unsorted' }, '/cases/suggest?msg=suggest'); }
         return suggestPage(env, org, url.searchParams.get('msg'));
       }
       if (p === '/cases/suggest/apply' && req.method === 'POST') return suggestApply(req, env, user);
       if (p === '/cases/suggest/dismiss' && req.method === 'POST') { const f = await req.formData(); await D.closeCaseSuggestion(env, String(f.get('sid')), 'dismissed'); return Response.redirect(new URL('/cases#unsorted', req.url).toString(), 303); }
-      if ((m = p.match(/^\/cases\/([\w]+)\/narrative$/)) && req.method === 'POST') return enqueue(req, env, { job: 'case_narrative', id: m[1] }, `/cases/${m[1]}?msg=narrative#narrative`);
+      if ((m = p.match(/^\/cases\/([\w]+)\/narrative$/)) && req.method === 'POST') return enqueue(req, env, u, { job: 'case_narrative', id: m[1] }, `/cases/${m[1]}?msg=narrative#narrative`);
       if ((m = p.match(/^\/cases\/([\w]+)\/edit$/)) && req.method === 'POST') { const f = await req.formData(); await D.updateCase(env, m[1], { title: String(f.get('title') || 'Untitled case').slice(0, 200), description: String(f.get('description') || '').slice(0, 2000), country: String(f.get('country') || '').slice(0, 120), period: String(f.get('period') || '').slice(0, 120) }, user); return Response.redirect(new URL(`/cases/${m[1]}`, req.url).toString(), 303); }
       if ((m = p.match(/^\/sources\/([\w]+)\/case$/)) && req.method === 'POST') {
         const f = await req.formData(); let cid = String(f.get('case_id') || '');
@@ -241,19 +247,19 @@ export const app = {
         if (cid) await D.fileSource(env, m[1], cid, user);
         return Response.redirect(new URL(cid ? `/cases/${cid}` : '/cases#unsorted', req.url).toString(), 303);
       }
-      if ((m = p.match(/^\/cases\/([\w]+)\/legal$/)) && req.method === 'POST') return enqueue(req, env, { job: 'case_legal', id: m[1], forum: String((await req.formData().catch(() => new FormData())).get('forum') || '') }, `/cases/${m[1]}?msg=legal`);
+      if ((m = p.match(/^\/cases\/([\w]+)\/legal$/)) && req.method === 'POST') return enqueue(req, env, u, { job: 'case_legal', id: m[1], forum: String((await req.formData().catch(() => new FormData())).get('forum') || '') }, `/cases/${m[1]}?msg=legal`);
       if ((m = p.match(/^\/cases\/([\w]+)$/))) return caseGroupPage(env, m[1], org, u.admin, url.searchParams.get('msg'));
       if ((m = p.match(/^\/cases\/([\w]+)\/delete$/)) && req.method === 'POST') {
         if (!u.admin) return refuse('Administrators only', 'Only an administrator can delete a case.', 403);
         await D.deleteCase(env, m[1], user); return Response.redirect(new URL('/cases', req.url).toString(), 303);
       }
       if ((m = p.match(/^\/events\/([\w]+)\/(review|narrative|legal)$/)) && req.method === 'POST' && !(await env.DB.prepare("SELECT 1 FROM events WHERE id=? AND status='approved'").bind(m[1]).first())) return Response.redirect(new URL(`/events/${m[1]}?msg=notapproved`, req.url).toString(), 303);
-      if ((m = p.match(/^\/events\/([\w]+)\/(review|narrative|legal)$/)) && req.method === 'POST') return enqueue(req, env, { job: m[2], id: m[1], forum: String((await req.formData().catch(() => new FormData())).get('forum') || '') }, `/events/${m[1]}?msg=${m[2]}`);
-      if ((m = p.match(/^\/queue\/([\w]+)\/code$/)) && req.method === 'POST') return enqueue(req, env, { job: 'code', id: m[1] }, '/?msg=code');
+      if ((m = p.match(/^\/events\/([\w]+)\/(review|narrative|legal)$/)) && req.method === 'POST') return enqueue(req, env, u, { job: m[2], id: m[1], forum: String((await req.formData().catch(() => new FormData())).get('forum') || '') }, `/events/${m[1]}?msg=${m[2]}`);
+      if ((m = p.match(/^\/queue\/([\w]+)\/code$/)) && req.method === 'POST') return enqueue(req, env, u, { job: 'code', id: m[1] }, '/?msg=code');
       if ((m = p.match(/^\/queue\/([\w]+)\/release$/)) && req.method === 'POST') {
         if (!u.admin) return refuse('Administrators only', 'Only an administrator can send a held source to the AI.', 403);
         if (!await releaseHeld(env, m[1], user)) return Response.redirect(new URL('/', req.url).toString(), 303);
-        return enqueue(req, env, { job: 'code', id: m[1] }, '/?msg=code');
+        return enqueue(req, env, u, { job: 'code', id: m[1] }, '/?msg=code');
       }
       if ((m = p.match(/^\/queue\/([\w]+)\/stop$/)) && req.method === 'POST') { await D.stopCoding(env, m[1], user); return Response.redirect(new URL('/?msg=stopped', req.url).toString(), 303); }
       if ((m = p.match(/^\/sources\/([\w]+)\/delete$/)) && req.method === 'POST') {
@@ -616,16 +622,18 @@ ${done ? `<div class="card" role="status" style="background:var(--accent-bg)"><s
 </form>`, '/upload', org);
 }
 
-async function uploadPost(req: Request, env: Env, user: string) {
+async function uploadPost(req: Request, env: Env, u: User) {
+  const user = u.email;
   const f = await req.formData();
   let caseId = String(f.get('case_id') || '');
   if (caseId === '__new') caseId = String(f.get('new_case') || '').trim() ? await D.createCase(env, String(f.get('new_case')).slice(0, 200), '', user) : '';
   const files = (f.getAll('file') as any[]).filter(x => x && typeof x !== 'string' && x.size);
   const base = { title: String(f.get('title') || 'Untitled'), kind: String(f.get('kind') || 'report'), author_org: String(f.get('author_org') || ''), case_id: caseId || null, consent: String(f.get('consent') || ''), provenance: String(f.get('provenance') || ''), ai_mode: f.get('ai_mode') === 'powerful' ? 'powerful' : 'secure' };
   const ids: string[] = [];
+  if ((await leftToday(env, u, 'handins')) < Math.max(1, files.length)) return limitPage(env.ORG_NAME || 'Evidence Desk', 'handins');
   if (files.length) for (const file of files) ids.push((await D.queueSource(env, { ...base, title: files.length > 1 ? `${base.title}: ${file.name}` : base.title, url: files.length === 1 ? String(f.get('url') || '') : '', text: files.length === 1 ? String(f.get('text') || '') : '', file }, user)).source_id);
   else ids.push((await D.queueSource(env, { ...base, url: String(f.get('url') || ''), text: String(f.get('text') || '') }, user)).source_id);
-  if ((env as any).AUTO_CODE === 'true') for (const id of ids) { if (!aiReady(await withAI(env, { job: 'code', id }))) continue; await env.DB.prepare("UPDATE sources SET queue_status='coding' WHERE id=?").bind(id).run(); const job: any = { job: 'code', id }; await track(env, job, '/', user); await env.JOBS!.send(job); }
+  if ((env as any).AUTO_CODE === 'true') for (const id of ids) { if (!aiReady(await withAI(env, { job: 'code', id })) || !(await leftToday(env, u, 'jobs'))) continue; await env.DB.prepare("UPDATE sources SET queue_status='coding' WHERE id=?").bind(id).run(); const job: any = { job: 'code', id }; await track(env, job, '/', user); await env.JOBS!.send(job); }
   const cases = await D.listCases(env);
   return uploadForm(env.ORG_NAME || 'Evidence Desk', ids.length > 1 ? `${ids.length} sources are in the queue.` : 'It is in the queue.', cases, caseId || null);
 }

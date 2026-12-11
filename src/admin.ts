@@ -43,14 +43,16 @@ export async function adminPage(env: Env, u: User, org: string, newKey?: { key: 
   const log = await auditLog(env);
   const set = (v?: string) => v ? '<span class="badge b-approved">set</span>' : '<span class="badge b-rejected">not set</span>';
   return page('Administration', `
-<h1>Administration</h1><p class="sub">Signed in as ${h(u.email)}.</p>
+<h1>Administration</h1><p class="sub">Signed in as ${h(u.email)}. <a href="/account">Your account</a></p>
+<p><a class="btn" href="/admin/members">Members: invite and manage</a> <a class="btn ghost" href="/admin/ai">The two AIs</a></p>
 ${newKey ? `<div class="card" role="status" style="background:var(--accent-bg)"><strong>New key for “${h(newKey.label)}”.</strong> Copy it now: it is shown only once.<p><code style="word-break:break-all;font-size:15px">${h(newKey.key)}</code></p></div>` : ''}
 
 <h2>Settings</h2>
 <p class="hint">These live in the Cloudflare dashboard (Workers → evidencedesk → Settings → Variables and Secrets), so updates never overwrite them.</p>
 <table><tbody>
 <tr><td>Organisation name</td><td>${h(org)}</td></tr>
-<tr><td>Administrators</td><td>${h(env.ADMIN_EMAILS || '')}</td></tr>
+<tr><td>Owners (ADMIN_EMAILS)</td><td>${h(env.ADMIN_EMAILS || '')}</td></tr>
+<tr><td>Members</td><td><a href="/admin/members">Invite, make administrators, suspend or remove</a></td></tr>
 <tr><td>Cloudflare Access check</td><td>${set(env.ACCESS_TEAM_DOMAIN && env.ACCESS_AUD)}</td></tr>
 <tr><td>AI</td><td>Chosen for each document · <a href="/admin/ai">the two AIs</a></td></tr>
 <tr><td>Main AI: provider, model (AI_PROVIDER, AI_MODEL)</td><td>${h(aiConfig(env, 'powerful').provider)} · ${h(aiConfig(env, 'powerful').model || 'not set')}</td></tr>
@@ -144,7 +146,7 @@ ${error ? `<p role="alert" style="color:#b42318;font-weight:700">${h(error)}</p>
 <form method="post" action="/admin/wipe">
  <label for="confirm">To confirm, type <strong>${WIPE_PHRASE}</strong></label>
  <input id="confirm" name="confirm" autocomplete="off" autocapitalize="characters" spellcheck="false" required>
- <label style="display:flex;gap:8px;align-items:center;margin-top:10px"><input type="checkbox" name="keys" value="1" checked style="width:auto"> Also switch off every API key</label>
+ <label style="display:flex;gap:8px;align-items:center;margin-top:10px"><input type="checkbox" name="keys" value="1" checked style="width:auto"> Also switch off every API key and suspend every invited person</label>
  <p style="margin-top:14px"><button class="btn bad">Delete everything now</button> <a href="/" class="btn ghost">Cancel</a></p>
 </form>
 </div>
@@ -165,8 +167,8 @@ async function wipeAll(env: Env, who: string, keys: boolean) {
     cursor = list.truncated ? list.cursor : undefined;
   } while (cursor);
   const stmts = DATA_TABLES.map(t => env.DB.prepare(`DELETE FROM ${t}`));
-  if (keys) stmts.push(env.DB.prepare('UPDATE api_keys SET revoked=1'));
-  stmts.push(env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind(who, 'web', 'wipe', 'workspace', 'all', `${files} files deleted${keys ? ', API keys switched off' : ''}`));
+  if (keys) stmts.push(env.DB.prepare('UPDATE api_keys SET revoked=1'), env.DB.prepare("UPDATE members SET status='suspended'"));
+  stmts.push(env.DB.prepare('INSERT INTO audit (who,via,action,entity,entity_id,detail) VALUES (?,?,?,?,?,?)').bind(who, 'web', 'wipe', 'workspace', 'all', `${files} files deleted${keys ? ', API keys switched off, invited people suspended' : ''}`));
   await env.DB.batch(stmts);
 }
 
