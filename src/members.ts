@@ -12,7 +12,12 @@ const log = (env: Env, who: string, action: string, id: string, detail: string) 
 const today = () => new Date().toISOString().slice(0, 10);
 const EMAIL = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
 
-export const inviteOnly = async (env: Env) => (await setting(env, 'invite_only')) === 'on';
+// On when an administrator turned it on, and also, until someone decides, as soon as anyone is on the list.
+export const inviteOnly = async (env: Env) => {
+  const v = await setting(env, 'invite_only');
+  if (v) return v === 'on';
+  return !!(await env.DB.prepare('SELECT 1 FROM members LIMIT 1').first());
+};
 export const dailyLimit = async (env: Env) => { const v = await setting(env, 'daily_limit'); const n = Number(v); return v === undefined || !Number.isFinite(n) || n < 0 ? 20 : n; };
 
 // Who may come in, and with which role. Returns the person, or a reason to refuse.
