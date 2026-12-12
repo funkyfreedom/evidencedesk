@@ -2,6 +2,10 @@
 
 Evidence Desk is in beta, at concept stage. Each release below is a named snapshot of the code that you can install or stay on.
 
+## 0.20 beta (12 December 2026)
+
+- **A faster way to read long documents, to try.** Set `AI_PARTS` to 7 or more (16 at most) and a document over about 24,000 characters is read in parts of about 16,000, all at the same time, instead of up to 6 parts of about 25,000. Each part is then also shown the lines just before and after it, for context only, so a name or an incident that crosses a cut is still understood. Without the setting, nothing changes. A new test checks that the parts always join back into the exact original, with every cut at the end of a paragraph, a line or a sentence.
+
 ## 0.19 beta (11 December 2026)
 
 - **The AI starts reading at hand-in.** No more second click. Set `AUTO_CODE` to `false` to go back to pressing "Let the AI read it". A member's daily limit still applies.

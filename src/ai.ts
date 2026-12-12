@@ -20,6 +20,7 @@ import { LEGAL_RULES } from './prompts/legal_rules';
 export interface AIEnv extends Env {
   AI_PROVIDER?: string; AI_API_KEY?: string; AI_MODEL?: string; AI_BASE_URL?: string; AI_MAX_TOKENS?: string;
   AI_STREAM?: string; AI_SPLIT?: string; // 'off' turns off live progress, or reading long sources in parts
+  AI_PARTS?: string;                      // the most parts a long source is read in at the same time: 2 to 16, 12 unless set
   ANTHROPIC_API_KEY?: string; CODER_MODEL?: string; // older setting names, still read
   // A second AI for sensitive material, with its own key. Each document says which of the two may read it.
   SECURE_AI_PROVIDER?: string; SECURE_AI_API_KEY?: string; SECURE_AI_MODEL?: string; SECURE_AI_BASE_URL?: string;
@@ -335,27 +336,8 @@ export async function recheckSource(env: AIEnv, sourceId: string, who = 'system'
   return D.recheckQuotes(env, sourceId, who);
 }
 
-// A long source is read in several parts at the same time, so the wait is the slowest part, not the sum.
-const SPLIT_MIN = 40000, PART = 25000, MAX_PARTS = 6;
-export function splitText(text: string): string[] {
-  if (text.length <= SPLIT_MIN) return [text];
-  const n = Math.min(MAX_PARTS, Math.ceil(text.length / PART));
-  const size = text.length / n, win = Math.round(size * 0.15);
-  const parts: string[] = []; let from = 0;
-  for (let i = 1; i < n; i++) {
-    const target = Math.round(size * i);
-    let cut = -1;
-    // Cut between paragraphs when one ends near the mark; else at a line end; else after a sentence.
-    for (const sep of ['\n\n', '\n', '. ']) {
-      const near = [text.lastIndexOf(sep, target), text.indexOf(sep, target)].filter(x => x > from && Math.abs(x - target) <= win).sort((x, y) => Math.abs(x - target) - Math.abs(y - target))[0];
-      if (near !== undefined) { cut = near + sep.length; break; }
-    }
-    if (cut < 0) cut = target;
-    parts.push(text.slice(from, cut)); from = cut;
-  }
-  parts.push(text.slice(from));
-  return parts.filter(p => p.trim());
-}
+export { splitText, maxParts, splitMin, contextFor } from './split';
+import { splitText, maxParts, splitMin, contextFor } from './split';
 const pl = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 // How many events and acts the answer holds so far, read from the half-written text.
 const countSoFar = (json: string) => {
@@ -447,7 +429,7 @@ export async function codeSource(env: AIEnv, sourceId: string, note?: Note) {
         // A long one with a text layer is read as text, so it can be split into parts.
         if (await storePdfText(env, s) && env.AI_SPLIT !== 'off') {
           const t = ((await (await env.FILES.get(`text/${s.id}.txt`))?.text()) || '').replace(/\n\f\n/g, '\n\n');
-          if (t.length > SPLIT_MIN) long = t;
+          if (t.length > splitMin(maxParts(env))) long = t;
         }
         if (!long) {
           const buf = new Uint8Array(await (await env.FILES.get(s.file_key))!.arrayBuffer());
@@ -516,7 +498,7 @@ export async function codeSource(env: AIEnv, sourceId: string, note?: Note) {
   const known = (await env.DB.prepare("SELECT id, kind, name, aliases AS also_recorded_as FROM actors WHERE status NOT IN ('rejected','merged') ORDER BY name LIMIT 500").all()).results;
   const brief = (extra = '') => ({ type: 'text', text: `Source title: ${s.title}\nType: ${s.kind}\nFrom: ${s.author_org || 'unknown'}\nLink: ${s.url || 'none'}\n\nVOCABULARY (use only these act types and roles):\n${JSON.stringify(vocab)}\n\nKNOWN ACTORS (use existing_id when clearly the same):\n${JSON.stringify(known)}${caseNote}${recodeNote}${extra}\n\nCode this source now with one ingest_batch call. Set source.existing_id to "${sourceId}". Do not include source.text.` });
   const whole = text || long;
-  const parts = whole && env.AI_SPLIT !== 'off' ? splitText(whole) : [whole];
+  const parts = whole && env.AI_SPLIT !== 'off' ? splitText(whole, maxParts(env)) : [whole];
   try {
     let input: any, usage: any;
     if (parts.length > 1) {
@@ -544,13 +526,14 @@ export async function codeSource(env: AIEnv, sourceId: string, note?: Note) {
 // Codes a long source part by part, all parts at the same time, then puts the result together.
 async function codeInParts(env: AIEnv, parts: string[], brief: (extra?: string) => any, whole: string, note?: Note) {
   const n = parts.length;
+  const around = maxParts(env) > 6;   // smaller parts: each one is also shown the lines just before and after it
   const state = parts.map(() => ({ events: 0, acts: 0, done: false }));
   const say = () => {
     const d = state.filter(x => x.done).length, E = state.reduce((t, x) => t + x.events, 0), A = state.reduce((t, x) => t + x.acts, 0);
     note?.(`Reading ${n} parts at the same time, ${d} of ${n} finished.${E ? ` ${pl(E, 'event')} and ${pl(A, 'act')} found so far.` : ''}`);
   };
   const run = async (i: number) => {
-    const extra = `\n\nTHIS SOURCE IS LONG, SO IT IS READ IN ${n} PARTS AT THE SAME TIME. You have part ${i + 1} of ${n}. Code only what this part says, with exact quotes from this part. The other parts are coded separately: do not guess what they contain, and do not flag that the text starts or stops abruptly.${i ? `\nThe document opens like this (for context only: never quote it or code from it):\n"${whole.slice(0, 1200)}"` : ''}`;
+    const extra = `\n\nTHIS SOURCE IS LONG, SO IT IS READ IN ${n} PARTS AT THE SAME TIME. You have part ${i + 1} of ${n}. Code only what this part says, with exact quotes from this part. The other parts are coded separately: do not guess what they contain, and do not flag that the text starts or stops abruptly.${i ? `\nThe document opens like this (for context only: never quote it or code from it):\n"${whole.slice(0, 1200)}"` : ''}${around ? contextFor(parts, i) : ''}`;
     const r = await callAI(env, CODING_RULES, [{ type: 'text', text: `SOURCE TEXT, PART ${i + 1} OF ${n}:\n\n${parts[i]}` }, brief(extra)], 'ingest_batch', 64000, note ? json => { Object.assign(state[i], countSoFar(json)); say(); } : undefined);
     state[i] = { events: (r.input?.events || []).length, acts: (r.input?.acts || []).length, done: true };
     say();

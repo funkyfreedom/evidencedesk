@@ -13,7 +13,7 @@ import { adminPage, adminPost, aiPage, loadExamples, wipePage } from './admin';
 import { admit, leftToday, limitPage, accountPage, accountPost, membersPage, membersPost } from './members';
 import { page, h, badge, actLabel, who, quote, checksList, networkSvg, autoNarrative, savedNarrative, faviconSvg, legalSection, findingsTable, chips, safeUrl, setDemo, setAiBar, aiTag, aiPicker } from './ui';
 
-const VERSION = '0.19.0';
+const VERSION = '0.20.0';
 
 // Security headers on every response
 function secure(res: Response, isPublicAsset = false) {

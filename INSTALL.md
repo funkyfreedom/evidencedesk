@@ -44,7 +44,7 @@ In **Workers & Pages → evidencedesk → Settings → Variables and Secrets**, 
 | `AI_MODEL` | Text | the model name your provider gives you (optional for `anthropic`) |
 | `AI_API_KEY` | **Secret** | your AI provider's API key |
 
-Optional: `AI_BASE_URL` (needed for `custom`), `AI_MAX_TOKENS`, `AI_SPLIT` (`off` to read long sources in one go instead of in parts; slower, for when you want one single reading), `AI_STREAM` (`off` if your AI provider has trouble with live answers; the status bar then shows no running count), `AUTO_CODE` (`false` to stop the AI from reading each hand-in as soon as it arrives; a person then presses "Let the AI read it"). `SECOND_REVIEWER` (`true` switches on the two-person rule: the person who handed a source in can't approve its draft, so a second administrator has to).
+Optional: `AI_BASE_URL` (needed for `custom`), `AI_MAX_TOKENS`, `AI_SPLIT` (`off` to read long sources in one go instead of in parts; slower, for when you want one single reading), `AI_PARTS` (the most parts a long source is read in at the same time, 2 to 16; 6 unless set. From 7 up, parts are smaller, about 16,000 characters instead of 25,000, so the wait is shorter, and each part is shown the lines just before and after it for context. Compare a draft both ways on one of your own reports before keeping a higher value), `AI_STREAM` (`off` if your AI provider has trouble with live answers; the status bar then shows no running count), `AUTO_CODE` (`false` to stop the AI from reading each hand-in as soon as it arrives; a person then presses "Let the AI read it"). `SECOND_REVIEWER` (`true` switches on the two-person rule: the person who handed a source in can't approve its draft, so a second administrator has to).
 
 ## Choosing an AI
 
